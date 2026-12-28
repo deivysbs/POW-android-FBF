@@ -1,0 +1,55 @@
+name: Prueba Android arm64
+
+on:
+  workflow_dispatch:
+
+jobs:
+  motor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Herramientas
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Descargar motor y cambios de POW
+        run: |
+          git clone https://github.com/patchzyy/wiicompiled w
+          git -C w checkout 0d5c402
+          git -C w submodule update --init aurora-main
+          git clone --depth 1 https://gitlab.com/fist-in/POW-Recompiled.git pow
+          git -C w apply ../pow/port/punchout_region.patch
+
+      - name: Adaptar el motor a Android
+        run: |
+          python3 - <<'PY'
+          def cambiar(ruta, viejo, nuevo):
+              texto = open(ruta).read()
+              assert viejo in texto, f"No encontre en {ruta}: {viejo}"
+              open(ruta, "w").write(texto.replace(viejo, nuevo, 1))
+
+          cm = "w/runtime/CMakeLists.txt"
+          cambiar(cm, 'CMAKE_SYSTEM_NAME STREQUAL "Linux" AND',
+                      'CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND')
+          cambiar(cm, "if(MKW_PLATFORM_MACOS)\n        # Compile-only audit",
+                      "if(MKW_PLATFORM_MACOS OR ANDROID)\n        # Compile-only audit")
+          cambiar(cm, "        set_target_properties(mkw_macos_native_compile",
+                      "        if(ANDROID)\n            target_link_libraries(mkw_macos_native_compile PRIVATE mkw::libco)\n        endif()\n        set_target_properties(mkw_macos_native_compile")
+
+          mem = "w/runtime/src/guest_flat_memory.cpp"
+          cambiar(mem, 'memfd_create("wiicompiled-guest-ram", MFD_CLOEXEC)',
+                       'static_cast<int>(syscall(__NR_memfd_create, "wiicompiled-guest-ram", 1u))')
+          texto = open(mem).read()
+          open(mem, "w").write("#ifdef __ANDROID__\n#include <sys/syscall.h>\n#include <unistd.h>\n#endif\n" + texto)
+          PY
+
+      - name: Configurar
+        run: |
+          cmake -S w/runtime -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DMKW_BUILD_PRODUCTS=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compilar
+        run: cmake --build build --target mkw_macos_native_compile --parallel -- -k 0

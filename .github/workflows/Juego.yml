@@ -1,0 +1,87 @@
+name: Compilar juego Android
+
+on:
+  workflow_dispatch:
+
+jobs:
+  juego:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Herramientas
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Preparar motor, cambios de POW y main.dol
+        run: |
+          git clone https://github.com/patchzyy/wiicompiled w
+          git -C w checkout 0d5c402
+          git -C w submodule update --init --recursive
+          git clone --depth 1 https://gitlab.com/fist-in/POW-Recompiled.git pow
+          RES=w/aurora-main/lib/gfx/resources.hpp
+          sed -i -E 's/(VertexBufferSize = )5242880;/\120971520;/; s/(IndexBufferSize = )2097152;/\18388608;/' "$RES"
+          grep -q "IndexBufferSize = 8388608;" "$RES"
+          git -C w apply --whitespace=nowarn ../pow/port/punchout_region.patch
+          mkdir -p w/projects/punchout w/Assets
+          cp pow/port/projects/punchout/recomp.yml pow/port/projects/punchout/MAP.txt w/projects/punchout/
+          cp main.dol w/Assets/main.dol
+
+      - name: Adaptar el motor a Android
+        run: |
+          python3 - <<'PY'
+          def cambiar(ruta, viejo, nuevo):
+              texto = open(ruta).read()
+              assert viejo in texto, f"No encontre en {ruta}: {viejo}"
+              open(ruta, "w").write(texto.replace(viejo, nuevo, 1))
+
+          cambiar("w/runtime/CMakeLists.txt",
+                  'CMAKE_SYSTEM_NAME STREQUAL "Linux" AND',
+                  'CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND')
+          cambiar("w/runtime/cmake/RuntimeLibrary.cmake",
+                  "set(MKW_BASELINE_ARCH_FLAG -mcpu=native)",
+                  "set(MKW_BASELINE_ARCH_FLAG -march=armv8-a)")
+          cpu = "${ANDROID_NDK}/sources/android/cpufeatures"
+          marca = "    set_target_properties(mkw_cryptopp PROPERTIES UNITY_BUILD OFF)"
+          cambiar("w/runtime/CMakeLists.txt", marca,
+                  f'    target_sources(mkw_cryptopp PRIVATE "{cpu}/cpu-features.c")\n'
+                  f'    target_include_directories(mkw_cryptopp PRIVATE "{cpu}")\n' + marca)
+          mem = "w/runtime/src/guest_flat_memory.cpp"
+          cambiar(mem, 'memfd_create("wiicompiled-guest-ram", MFD_CLOEXEC)',
+                       'static_cast<int>(syscall(__NR_memfd_create, "wiicompiled-guest-ram", 1u))')
+          texto = open(mem).read()
+          open(mem, "w").write("#ifdef __ANDROID__\n#include <sys/syscall.h>\n#include <unistd.h>\n#endif\n" + texto)
+          PY
+
+      - name: Traducir el juego
+        working-directory: w
+        run: |
+          dotnet build translator/src/Translator.Cli/Translator.Cli.csproj -c Release -v quiet -p:NuGetAudit=false
+          DLL=$PWD/translator/src/Translator.Cli/bin/Release/net8.0/Translator.Cli.dll
+          P=$PWD/projects/punchout/recomp.yml
+          G=$PWD/generated
+          dotnet "$DLL" translate-recursive 0x80006124 --project "$P" --outdir "$G/functions" \
+            --output-metadata "$G/base_translation_output.json" --prune-stale --threads "$(nproc)"
+          dotnet "$DLL" generate-data-init --project "$P"
+          WIICOMPILED_DEV_ALLOW_UNSUPPORTED=1 dotnet "$DLL" emit-build-shards --project "$P" \
+            --base-metadata "$G/base_translation_output.json" --base-functions-dir "$G/functions" \
+            --native-source-dir "$PWD/runtime/src" --out "$G/build_shards"
+          du -sh "$G"
+          df -h .
+
+      - name: Configurar
+        run: |
+          cmake -S w/runtime -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DMKW_TRANSLATED_COMPILE_JOBS=2 \
+            -DMKW_SETUP_VERSION=punchout-android \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compilar
+        run: cmake --build build --target WiiCompiled --parallel "$(nproc)" -- -k 0

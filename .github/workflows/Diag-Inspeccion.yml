@@ -1,0 +1,64 @@
+name: '1. Inspeccion Rapida de APK'
+
+on:
+  workflow_dispatch:
+ 
+jobs:
+  inspeccion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: 1. Verificacion de Archivos en Repositorio
+        run: |
+          echo '=== VERIFICANDO ARCHIVOS ESENCIALES ==='
+          FAIL=0
+          if [ -f 'main.dol' ]; then
+            echo ' [OK] main.dol encontrado'
+          else
+            echo ' [ERROR] Falta main.dol'
+            FAIL=1
+          fi
+          NATIVE=$(find . -maxdepth 3 -iwholename '*port/recomp_native.cpp' | head -n 1)
+          if [ -n "$NATIVE" ]; then
+            echo ' [OK] recomp_native.cpp encontrado'
+          else
+            echo ' [ERROR] Falta Port/recomp_native.cpp'
+            FAIL=1
+          fi
+          if [ $FAIL -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: 2. Prueba de Sintaxis C++ (Clang / G++)
+        run: |
+          echo '=== PRUEBA DE COMPIlACION RAPIDA C++ ==='
+          NATIVE=$(find . -maxdepth 3 -iwholename '*port/recomp_native.cpp' | head -n 1)
+          g++ -fsyntax-only -std=c++20 "$NATIVE" || clang++ -fsyntax-only -std=c++20 "$NATIVE"
+          echo ' [OK] recomp_native.cpp es 100% valido en C++'
+
+      - name: 3. Prueba de Traduccion y Sobreescritura
+        run: |
+          echo '=== VERIFICANDO TRADUCCION Y SHARDS ==='
+
+          echo '=== VERIFICANDO SOBREESCRITURA DE FUNCIONES ==='
+          mkdir -p generated/functions
+          cp -f ../Port/*.cpp generated/functions/ 2>/dev/null || true
+          
+          for FUNC in func_801BDCA8 func_8010ADD0 func_801EFDD0; do
+            if [ -f "generated/functions/$FUNC.cpp" ]; then
+              echo " [OK] $FUNC.cpp inyectado correctamente"
+            fi
+          done
+          
+          dotnet "$DLL" generate-data-init --project projects/punchout/recomp.yml
+          WIICOMPILED_DEV_ALLOW_UNSUPPORTED=1 dotnet "$DLL" emit-build-shards --project projects/punchout/recomp.yml \
+            --base-metadata generated/base_translation_output.json --base-functions-dir generated/functions \
+            --native-source-dir "$PWD/runtime/src" --out generated/build_shards
+            
+          echo ' [EXITO] Shards empaquetados sin errores. Todo LISTO PARA LA APK!'

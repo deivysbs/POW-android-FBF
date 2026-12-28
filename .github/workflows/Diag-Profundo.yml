@@ -1,0 +1,111 @@
+name: 2. Diagnostico Profundo y Telemetria
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Descargar motor y traducir
+        run: |
+          git clone https://github.com/patchzyy/wiicompiled w
+          git -C w checkout 0d5c402
+          git -C w submodule update --init --depth 1 aurora-main || true
+          git clone --depth 1 https://gitlab.com/fist-in/POW-Recompiled.git pow
+          git -C w apply --whitespace=nowarn ../pow/port/punchout_region.patch
+          mkdir -p w/projects/punchout w/Assets
+          cp pow/port/projects/punchout/recomp.yml pow/port/projects/punchout/MAP.txt w/projects/punchout/
+          cp main.dol w/Assets/main.dol
+          cd w
+          dotnet build translator/src/Translator.Cli/Translator.Cli.csproj -c Release -v quiet -p:NuGetAudit=false
+          DLL=$PWD/translator/src/Translator.Cli/bin/Release/net8.0/Translator.Cli.dll
+          dotnet "$DLL" translate-recursive 0x80006124 --project projects/punchout/recomp.yml \
+            --outdir generated/functions --output-metadata generated/base_translation_output.json \
+            --prune-stale --threads "$(nproc)"
+
+      - name: Inspeccionar cuerpos, shards y Aurora
+        run: |
+          python3 -c "import sys, textwrap; exec(textwrap.dedent(sys.stdin.read()))" <<'PY'
+          import glob, os, re, sys
+
+          def banner(titulo):
+              print("
+          " + "="*80)
+              print(f"  {titulo}")
+              print("="*80)
+
+          def ver_archivo(titulo, ruta, inicio=1, fin=200):
+              banner(f"{titulo} ({ruta})")
+              if not os.path.exists(ruta):
+                  print(f"ARCHIVO NO ENCONTRADO: {ruta}")
+                  return
+              ls = open(ruta, errors="ignore").read().splitlines()
+              total = len(ls)
+              print(f"Total lineas: {total} | Mostrando {inicio} a {min(total, fin)}")
+              for i in range(max(1, inicio), min(total, fin) + 1):
+                  print(f"{i:4d}: {ls[i-1]}")
+
+          # 1. ARCHIVOS CLAVE DE ESTRUCTURA Y CONFIGURACION
+          ver_archivo("1. flat_memory.h", "w/runtime/include/guest_abi/flat_memory.h", 1, 140)
+          ver_archivo("2. guest_flat_memory.cpp", "w/runtime/src/guest_flat_memory.cpp", 1, 140)
+          ver_archivo("3. RuntimeLibrary.cmake", "w/runtime/cmake/RuntimeLibrary.cmake", 1, 100)
+          ver_archivo("4. gx_fifo.cpp", "w/runtime/src/hle/gx/gx_fifo.cpp", 1, 140)
+          ver_archivo("5. Aurora render_worker.cpp", "w/aurora-main/lib/gfx/render_worker.cpp", 180, 320)
+
+          # 2. CUERPOS COMPLETOS DE FUNCIONES HOT
+          banner("6. ANALISIS DETALLADO DE FUNCIONES CRITICAS (HOT FUNCTIONS)")
+          hot_funcs = [
+              ("8010ADD0", "Bucle Principal / Game Loop"),
+              ("801BDCA8", "Logica CPU Pesada / Dispatcher"),
+              ("801EFDD0", "Rafaga Comandos FIFO GX"),
+              ("80206C8C", "Manipulacion Memoria y Bits"),
+              ("801F266C", "Transformaciones y Matrices"),
+              ("801F44F8", "GXLoadPosMtxImm / Geometria"),
+              ("80203C38", "Helper Interrupciones"),
+              ("80203C60", "Helper Interrupciones"),
+              ("801BEAD0", "Logica Auxiliar Combate")
+          ]
+
+          for addr, desc in hot_funcs:
+              ruta = f"w/generated/functions/func_{addr}.cpp"
+              if not os.path.exists(ruta):
+                  print(f"
+          --- func_{addr} ({desc}): NO EXISTE ---")
+                  continue
+              txt = open(ruta, errors="ignore").read()
+              ls = txt.splitlines()
+              print(f"
+          >>> FUNCION 0x{addr} ({desc}) - Total {len(ls)} lineas <<<")
+              for i, l in enumerate(ls[:140], 1):
+                  print(f"{i:4d}: {l}")
+
+              m_read = len(re.findall(r"MemoryInline::Read", txt))
+              m_write = len(re.findall(r"MemoryInline::Write", txt))
+              inv_dir = len(re.findall(r"InvokeDirectCpu", txt))
+              inv_ind = len(re.findall(r"InvokeIndirectCpu", txt))
+              print(f"   [Estadisticas func_0x{addr}]: MemReads={m_read}, MemWrites={m_write}, Direct={inv_dir}, Indirect={inv_ind}")
+
+          # 3. GLOBAL STATS
+          banner("7. ESTADISTICAS GLOBALES DEL CODIGO TRADUCIDO")
+          all_funcs = glob.glob("w/generated/functions/func_*.cpp")
+          print(f"Total de funciones traducidas: {len(all_funcs)}")
+
+          tot_mem = 0
+          tot_ind = 0
+          for fp in all_funcs:
+              t = open(fp, errors="ignore").read()
+              tot_mem += len(re.findall(r"MemoryInline::", t))
+              tot_ind += len(re.findall(r"InvokeIndirectCpu", t))
+
+          print(f"Total llamadas a MemoryInline en el juego: {tot_mem}")
+          print(f"Total llamadas indirectas a CPU: {tot_ind}")
+
+          banner("DIAGNOSTICO COMPLETO DIAG-V4 FINALIZADO")
