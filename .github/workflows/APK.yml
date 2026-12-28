@@ -91,9 +91,9 @@ jobs:
           cambiar(ov, "bool g_topBarVisible = false;\nbool g_exitPromptOpen = false;",
                   "bool g_topBarVisible = false;\n// Lo pone el boton atras de Android y lo consume Draw().\nstd::atomic_bool g_openMenuRequested = false;\nbool g_exitPromptOpen = false;")
           cambiar(ov, "void InitializeRuntimeSettings() noexcept {\n    PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);",
-                  "void OpenMenuFromAndroid() noexcept {\n    g_openMenuRequested.store(true, std::memory_order_relaxed);\n}\n\nvoid InitializeRuntimeSettings() noexcept {\n    PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);")
+                  "void OpenMenuFromAndroid() noexcept {\n    std::fprintf(stderr, \"[menu] pedido desde el boton atras\\n\");\n    g_openMenuRequested.store(true, std::memory_order_relaxed);\n}\n\nvoid InitializeRuntimeSettings() noexcept {\n    PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);")
           cambiar(ov, "void Draw() noexcept {\n    // ImGui is only touched on this thread; the render worker replays a frozen copy.\n    ApplyConfiguredMappings();",
-                  "void Draw() noexcept {\n    // ImGui is only touched on this thread; the render worker replays a frozen copy.\n    if (g_openMenuRequested.exchange(false, std::memory_order_relaxed)) {\n        SetTopBarVisible(!g_topBarVisible);\n    }\n#if defined(__ANDROID__)\n    // Telefono: letras mas grandes y opciones mas separadas para no tocar la de al lado.\n    {\n        const bool menuOpen = g_topBarVisible || g_exitPromptOpen || g_restartPromptOpen;\n        ImGui::GetIO().FontGlobalScale = menuOpen ? 1.35f : 1.0f;\n        ImGui::GetStyle().TouchExtraPadding = menuOpen ? ImVec2(6.0f, 6.0f) : ImVec2(0.0f, 0.0f);\n    }\n#endif\n    ApplyConfiguredMappings();")
+                  "void Draw() noexcept {\n    // ImGui is only touched on this thread; the render worker replays a frozen copy.\n    if (g_openMenuRequested.exchange(false, std::memory_order_relaxed)) {\n        SetTopBarVisible(!g_topBarVisible);\n        std::fprintf(stderr, \"[menu] boton atras -> menu %s\\n\", g_topBarVisible ? \"abierto\" : \"cerrado\");\n    }\n#if defined(__ANDROID__)\n    // Telefono: letras mas grandes y opciones mas separadas para no tocar la de al lado.\n    {\n        const bool menuOpen = g_topBarVisible || g_exitPromptOpen || g_restartPromptOpen;\n        ImGui::GetIO().FontGlobalScale = menuOpen ? 1.35f : 1.0f;\n        ImGui::GetStyle().TouchExtraPadding = menuOpen ? ImVec2(6.0f, 6.0f) : ImVec2(0.0f, 0.0f);\n    }\n#endif\n    ApplyConfiguredMappings();")
           cambiar(ov, '        for (const char* line : {"Settings open - game controls disabled.",\n                                 "Press F10 to return to the game."}) {',
                   '        for (const char* line : {"Menu open - game controls off.",\n                                 "Touch Hide, or the back button, to return."}) {')
           cambiar(ov, '    const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;',
@@ -162,15 +162,29 @@ jobs:
 
           }  // namespace
 
-          // Solo existe en el APK de medicion: guarda el perfil de rendimiento cada 5 s,
-          // porque al cerrar la app se pierde la escritura normal al salir.
+          // Solo existe en el APK de medicion. El nombre del archivo se fija desde C,
+          // sin depender de la variable de entorno, y se escribe cada 15 s porque al
+          // cerrar la app a la fuerza se pierde la escritura normal de salida.
           extern "C" __attribute__((weak)) int __llvm_profile_write_file(void);
+          extern "C" __attribute__((weak)) int __llvm_profile_set_filename(const char*);
 
           void powPerfil() {
-              if (!__llvm_profile_write_file) return;
+              const char* base = std::getenv("XDG_DATA_HOME");
+              const std::string carpeta = base ? base : ".";
+              const std::string ruta = carpeta + "/perfil.profraw";
+              if (!__llvm_profile_write_file) {
+                  std::fprintf(stderr, "[pgo] APK sin perfil: no se compilo en modo medir\n");
+                  return;
+              }
+              if (__llvm_profile_set_filename) __llvm_profile_set_filename(ruta.c_str());
+              if (!__llvm_profile_write_file()) {
+                  std::fprintf(stderr, "[pgo] APK de medicion. Perfil creado en %s\n", ruta.c_str());
+              } else {
+                  std::fprintf(stderr, "[pgo] APK de medicion, pero no pudo crear %s\n", ruta.c_str());
+              }
               std::thread([] {
                   for (;;) {
-                      std::this_thread::sleep_for(std::chrono::seconds(5));
+                      std::this_thread::sleep_for(std::chrono::seconds(15));
                       __llvm_profile_write_file();
                   }
               }).detach();
@@ -178,6 +192,12 @@ jobs:
 
           void powVigilante() {
               powPerfil();
+          #if defined(POW_MEDIR) && POW_MEDIR
+              std::fprintf(stderr, "[apk] modo de compilacion: medir (PGO)");
+          #else
+              std::fprintf(stderr, "[apk] modo de compilacion: final");
+          #endif
+              std::fprintf(stderr, " | 28-dic atras-v2 pgo-v2\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) return;
@@ -331,6 +351,7 @@ jobs:
             echo "SINPERFIL: no hay pgo/perfil.profraw; se compila sin perfil"
             exit 0
           fi
+          ls -l pgo/perfil.profraw
           BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           if "$BIN/llvm-profdata" merge -o pgo/perfil.profdata pgo/perfil.profraw; then
             echo "PERFILOK: pgo/perfil.profdata listo"
@@ -341,8 +362,11 @@ jobs:
 
       - name: Configurar
         run: |
+          MODO="${{ inputs.modo }}"
           PGO=""
-          if [ "${{ inputs.modo }}" = "medir" ]; then
+          MEDIR=0
+          if [ "$MODO" = "medir" ]; then
+            MEDIR=1
             PGO="-fprofile-instr-generate"
             echo "MODO MEDIR: el APK guarda perfil.profraw (va lento)"
           elif [ -f pgo/perfil.profdata ]; then
@@ -361,7 +385,7 @@ jobs:
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DMKW_SETUP_VERSION=punchout-android \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_FLAGS="-O3 -g0 -DNDEBUG -fdata-sections -ffunction-sections -march=armv8-a -mtune=cortex-a76 $PGO" \
+            -DCMAKE_CXX_FLAGS="-O3 -g0 -DNDEBUG -fdata-sections -ffunction-sections -march=armv8-a -mtune=cortex-a76 -DPOW_MEDIR=$MEDIR $PGO" \
             -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections -Wl,--strip-all $PGO"
 
       - name: Compilar
@@ -425,6 +449,7 @@ jobs:
                                 Os.setenv("HOME", base.getAbsolutePath(), true);
                                 Os.setenv("LLVM_PROFILE_FILE", new File(base, "perfil.profraw").getAbsolutePath(), true);
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
+                                System.out.println("[apk] 28-dic atras-v2 pgo-v2");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                             } catch (Exception e) {
@@ -467,7 +492,27 @@ jobs:
           
                         @Override
                         public void onBackPressed() {
-                            menuPow();
+                            pedirMenu();
+                        }
+
+                        // La barra de Android manda ATRAS como tecla. Si SDL la atrapa
+                        // antes, onBackPressed no corre: por eso se mira aqui primero.
+                        @Override
+                        public boolean dispatchKeyEvent(android.view.KeyEvent evento) {
+                            if (evento.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK) {
+                                if (evento.getAction() == android.view.KeyEvent.ACTION_UP) pedirMenu();
+                                return true;
+                            }
+                            return super.dispatchKeyEvent(evento);
+                        }
+
+                        // Si la parte nativa no esta, se apunta en el registro en vez de cerrar la app.
+                        private void pedirMenu() {
+                            try {
+                                menuPow();
+                            } catch (Throwable t) {
+                                t.printStackTrace();
+                            }
                         }
 
                         public static native void menuPow();
@@ -659,6 +704,10 @@ jobs:
                             });
                             caja.addView(rotulo);
                             caja.addView(grupo);
+                            TextView version = new TextView(this);
+                            version.setText("APK 28-dic: perfil PGO y boton atras");
+                            caja.addView(version);
+          
                             caja.addView(jugar);
                             caja.addView(copiar);
                             caja.addView(texto);
