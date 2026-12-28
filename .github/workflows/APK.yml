@@ -35,7 +35,10 @@ jobs:
           python3 - <<'PY'
           def cambiar(ruta, viejo, nuevo):
               texto = open(ruta).read()
-              assert viejo in texto, f"No encontre en {ruta}: {viejo}"
+              if viejo not in texto:
+                  # El parche del port ya trae este cambio hecho: no es un error.
+                  assert nuevo in texto, f"No encontre en {ruta}: {viejo}"
+                  return
               open(ruta, "w").write(texto.replace(viejo, nuevo, 1))
           
           cambiar("w/runtime/CMakeLists.txt", 'CMAKE_SYSTEM_NAME STREQUAL "Linux" AND', 'CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND')
@@ -73,6 +76,23 @@ jobs:
           cambiar("w/runtime/src/main.cpp", "#elif defined(__linux__)\n            static constexpr std::array<GraphicsBackendEntry, 2>", "#elif defined(__linux__)\n            static constexpr std::array<GraphicsBackendEntry, 3>")
           cambiar("w/runtime/src/main.cpp", '{"auto", BACKEND_AUTO}, {"vulkan", BACKEND_VULKAN},\n        }};', '{"auto", BACKEND_AUTO}, {"vulkan", BACKEND_VULKAN}, {"opengles", BACKEND_OPENGLES},\n        }};')
           
+          # --- Menu F10 desde el boton "atras" del telefono, mas grande y con "Salir" ---
+          cambiar("w/runtime/include/settings_overlay.h", "void ReleaseControllers() noexcept;",
+                  "void ReleaseControllers() noexcept;\n// Abre o cierra el menu F10 desde el boton atras de Android (otro hilo).\nvoid OpenMenuFromAndroid() noexcept;")
+          ov = "w/runtime/src/settings_overlay.cpp"
+          cambiar(ov, "bool g_topBarVisible = false;\nbool g_exitPromptOpen = false;",
+                  "bool g_topBarVisible = false;\n// Lo pone el boton atras de Android y lo consume Draw().\nstd::atomic_bool g_openMenuRequested = false;\nbool g_exitPromptOpen = false;")
+          cambiar(ov, "void InitializeRuntimeSettings() noexcept {\n    PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);",
+                  "void OpenMenuFromAndroid() noexcept {\n    g_openMenuRequested.store(true, std::memory_order_relaxed);\n}\n\nvoid InitializeRuntimeSettings() noexcept {\n    PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);")
+          cambiar(ov, "void Draw() noexcept {\n    // ImGui is only touched on this thread; the render worker replays a frozen copy.\n    ApplyConfiguredMappings();",
+                  "void Draw() noexcept {\n    // ImGui is only touched on this thread; the render worker replays a frozen copy.\n    if (g_openMenuRequested.exchange(false, std::memory_order_relaxed)) {\n        SetTopBarVisible(!g_topBarVisible);\n    }\n#if defined(__ANDROID__)\n    // Telefono: letras mas grandes y opciones mas separadas para no tocar la de al lado.\n    {\n        const bool menuOpen = g_topBarVisible || g_exitPromptOpen || g_restartPromptOpen;\n        ImGui::GetIO().FontGlobalScale = menuOpen ? 1.35f : 1.0f;\n        ImGui::GetStyle().TouchExtraPadding = menuOpen ? ImVec2(6.0f, 6.0f) : ImVec2(0.0f, 0.0f);\n    }\n#endif\n    ApplyConfiguredMappings();")
+          cambiar(ov, '        for (const char* line : {"Settings open - game controls disabled.",\n                                 "Press F10 to return to the game."}) {',
+                  '        for (const char* line : {"Menu open - game controls off.",\n                                 "Touch Hide, or the back button, to return."}) {')
+          cambiar(ov, '    const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;',
+                  '    const float exitWidth = ImGui::CalcTextSize("Salir").x + style.FramePadding.x * 2.0f;')
+          cambiar(ov, '    if (ImGui::MenuItem("X")) {\n        g_exitPromptOpen = true;\n    }',
+                  '    // Deja el juego y vuelve a la pantalla de inicio de la app.\n    if (ImGui::MenuItem("Salir")) {\n        ExitForAuroraWindowClose();\n    }')
+          
           mem = "w/runtime/src/guest_flat_memory.cpp"
           cambiar(mem, 'memfd_create("wiicompiled-guest-ram", MFD_CLOEXEC)', 'static_cast<int>(syscall(__NR_memfd_create, "wiicompiled-guest-ram", 1u))')
           texto = open(mem).read()
@@ -103,6 +123,10 @@ jobs:
           #include <thread>
           #include <utility>
           #include <vector>
+
+          #include <jni.h>
+
+          #include "settings_overlay.h"
 
           namespace {
 
@@ -245,6 +269,11 @@ jobs:
               }).detach();
           }
 
+          // El boton "atras" del telefono abre o cierra el menu F10.
+          extern "C" JNIEXPORT void JNICALL Java_dev_pow_android_Juego_menuPow(JNIEnv*, jclass) {
+              settings_overlay::OpenMenuFromAndroid();
+          }
+
           #else
 
           void powVigilante() {}
@@ -369,7 +398,7 @@ jobs:
                                 t = poner(t, "video", "skip_unready_pipelines", "true");
                                 t = poner(t, "video", "disable_copy_filter", "true");
                                 t = poner(t, "video", "native_effect_copies", "true");
-                                t = poner(t, "video", "gx_worker", new File(base, "sin_gx_worker").exists() ? "false" : "true");
+                                t = poner(t, "video", "gx_worker", "false");
                                 t = poner(t, "audio", "mix_worker", new File(base, "sin_mix_worker").exists() ? "false" : "true");
                                 java.nio.file.Files.write(f.toPath(), t.getBytes());
                             } catch (Exception e) {
@@ -385,6 +414,13 @@ jobs:
                             return t + "\\n" + cabecera + "\\n" + linea + "\\n";
                         }
           
+                        @Override
+                        public void onBackPressed() {
+                            menuPow();
+                        }
+
+                        public static native void menuPow();
+
                         @Override
                         public void onWindowFocusChanged(boolean foco) {
                             super.onWindowFocusChanged(foco);
@@ -505,10 +541,7 @@ jobs:
                             opcion(estirar, "estirar", false);
                             caja.addView(estirar);
           
-                            android.widget.CheckBox gxWorker = new android.widget.CheckBox(this);
-                            gxWorker.setText("GX worker en hilo aparte");
-                            opcion(gxWorker, "sin_gx_worker", true);
-                            caja.addView(gxWorker);
+                            
           
                             android.widget.CheckBox mixWorker = new android.widget.CheckBox(this);
                             mixWorker.setText("Audio en hilo aparte (mix_worker)");
