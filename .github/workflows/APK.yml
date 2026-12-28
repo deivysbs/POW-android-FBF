@@ -261,16 +261,8 @@ jobs:
           G=$PWD/generated
           dotnet "$DLL" translate-recursive 0x80006124 --project "$P" --outdir "$G/functions" \
             --output-metadata "$G/base_translation_output.json" --prune-stale --threads "$(nproc)"
-          # Inyeccion unificada automatica desde Port/recomp_native.cpp
-          mkdir -p generated/functions
-          NATIVE_SRC=$(find .. -iwholename "*port/recomp_native.cpp" | head -n 1)
-          if [ -n "$NATIVE_SRC" ]; then
-            echo "Inyectando $NATIVE_SRC nativo unificado..."
-            cp -f "$NATIVE_SRC" generated/functions/func_801BDCA8.cpp 2>/dev/null || true
-            cp -f "$NATIVE_SRC" generated/functions/func_8010ADD0.cpp 2>/dev/null || true
-            cp -f "$NATIVE_SRC" generated/functions/func_801EFDD0.cpp 2>/dev/null || true
-            cp -f "$NATIVE_SRC" runtime/src/recomp_native.cpp 2>/dev/null || true
-          fi
+          # Sin inyeccion de Port/recomp_native.cpp: sus stubs chocan con las
+          # funciones ya traducidas (duplicate symbol en el enlazado).
           dotnet "$DLL" generate-data-init --project "$P"
           WIICOMPILED_DEV_ALLOW_UNSUPPORTED=1 dotnet "$DLL" emit-build-shards --project "$P" \
             --base-metadata "$G/base_translation_output.json" --base-functions-dir "$G/functions" \
