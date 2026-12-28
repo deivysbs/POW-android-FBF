@@ -96,24 +96,32 @@ jobs:
                       t += " " + std::to_string(i) + "=" + std::to_string(f / 1000);
                       if (f > maximo) maximo = f;
                   }
-                  int soloJuego = -1;
-                  for (auto& p : cpus) {
-                      if (p.second == maximo) soloJuego = p.first;
-                  }
-                  cpu_set_t setJuego, setOtros;
+                  // Los dos nucleos mas rapidos: el hilo del juego en el primero, el GX worker en el segundo.
+                  std::sort(cpus.begin(), cpus.end(), [](const std::pair<int, long>& a, const std::pair<int, long>& b) {
+                      return a.second > b.second;
+                  });
+                  const int rapidoJuego = cpus.empty() ? -1 : cpus[0].first;
+                  const int rapidoGx = cpus.size() > 1 ? cpus[1].first : rapidoJuego;
+                  cpu_set_t setJuego, setGx, setOtros;
                   CPU_ZERO(&setJuego);
+                  CPU_ZERO(&setGx);
                   CPU_ZERO(&setOtros);
-                  if (soloJuego >= 0) CPU_SET(soloJuego, &setJuego);
+                  if (rapidoJuego >= 0) CPU_SET(rapidoJuego, &setJuego);
+                  if (rapidoGx >= 0) CPU_SET(rapidoGx, &setGx);
                   for (auto& p : cpus) {
-                      if (p.first != soloJuego) CPU_SET(p.first, &setOtros);
+                      if (p.first != rapidoJuego && p.first != rapidoGx) CPU_SET(p.first, &setOtros);
                   }
-                  t += rapidos ? ("\nnucleos rapidos: si (solo juego en n" + std::to_string(soloJuego) + ")\n") : "\nnucleos rapidos: no\n";
+                  t += rapidos ? ("\nnucleos rapidos: si (juego en n" + std::to_string(rapidoJuego) +
+                                  ", gx worker en n" + std::to_string(rapidoGx) + ")\n")
+                               : "\nnucleos rapidos: no\n";
                   write(fd, t.data(), t.size());
                   const long hz = sysconf(_SC_CLK_TCK);
                   std::map<int, unsigned long> antes;
                   for (int segundos = 2; ; segundos += 2) {
                       sleep(2);
                       std::vector<std::pair<unsigned long, std::string>> lista;
+                      struct Hilo { unsigned long uso; std::string nombre; int nucleo; int tid; };
+                      std::vector<Hilo> vistos;
                       DIR* d = opendir("/proc/self/task");
                       if (!d) return;
                       while (dirent* e = readdir(d)) {
@@ -142,9 +150,37 @@ jobs:
                                   sched_setaffinity(tid, sizeof(setOtros), &setOtros);
                               }
                           }
-                          if (uso) lista.push_back({uso, nombre + " " + std::to_string(pct) + "% n" + std::to_string(nucleo)});
+                          (void)pct;
+                          vistos.push_back({uso, nombre, nucleo, tid});
                       }
                       closedir(d);
+                      // El hilo que mas CPU gasta y no es worker conocido es el del juego: va a un nucleo rapido.
+                      // Asi no depende del nombre que le ponga Android o SDL al hilo principal.
+                      int tidJuego = -1;
+                      unsigned long usoJuego = 0;
+                      for (auto& v : vistos) {
+                          if (powEsWorker(v.nombre) || v.nombre == "GX worker") continue;
+                          if (v.uso > usoJuego) {
+                              usoJuego = v.uso;
+                              tidJuego = v.tid;
+                          }
+                      }
+                      if (rapidos && rapidoJuego >= 0) {
+                          for (auto& v : vistos) {
+                              if (v.nombre == "GX worker") {
+                                  sched_setaffinity(v.tid, sizeof(setGx), &setGx);
+                              } else if (v.tid == tidJuego) {
+                                  sched_setaffinity(v.tid, sizeof(setJuego), &setJuego);
+                              } else {
+                                  sched_setaffinity(v.tid, sizeof(setOtros), &setOtros);
+                              }
+                          }
+                      }
+                      for (auto& v : vistos) {
+                          if (!v.uso) continue;
+                          const unsigned long pct = v.uso * 100 / (2 * hz);
+                          lista.push_back({v.uso, v.nombre + " " + std::to_string(pct) + "% n" + std::to_string(v.nucleo)});
+                      }
                       std::sort(lista.rbegin(), lista.rend());
                       std::string l = "[cpu " + std::to_string(segundos) + "s]";
                       for (size_t i = 0; i < lista.size() && i < 6; ++i) l += " | " + lista[i].second;
