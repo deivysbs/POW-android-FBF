@@ -2,6 +2,14 @@ name: Compilar APK Definitivo (Auto-Inyeccion)
 
 on:
   workflow_dispatch:
+    inputs:
+      modo:
+        description: "medir = APK lento que guarda el perfil; final = APK normal"
+        type: choice
+        options:
+          - final
+          - medir
+        default: final
 
 jobs:
   apk:
@@ -115,6 +123,7 @@ jobs:
           #include <unistd.h>
 
           #include <algorithm>
+          #include <chrono>
           #include <cstdio>
           #include <cstdlib>
           #include <cstring>
@@ -153,7 +162,22 @@ jobs:
 
           }  // namespace
 
+          // Solo existe en el APK de medicion: guarda el perfil de rendimiento cada 5 s,
+          // porque al cerrar la app se pierde la escritura normal al salir.
+          extern "C" __attribute__((weak)) int __llvm_profile_write_file(void);
+
+          void powPerfil() {
+              if (!__llvm_profile_write_file) return;
+              std::thread([] {
+                  for (;;) {
+                      std::this_thread::sleep_for(std::chrono::seconds(5));
+                      __llvm_profile_write_file();
+                  }
+              }).detach();
+          }
+
           void powVigilante() {
+              powPerfil();
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) return;
@@ -278,6 +302,8 @@ jobs:
 
           void powVigilante() {}
 
+          void powPerfil() {}
+
           #endif
           CPP
 
@@ -299,8 +325,32 @@ jobs:
           du -sh "$G"
           df -h .
 
+      - name: Unir el perfil de rendimiento (PGO)
+        run: |
+          if [ ! -f pgo/perfil.profraw ]; then
+            echo "SINPERFIL: no hay pgo/perfil.profraw; se compila sin perfil"
+            exit 0
+          fi
+          BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if "$BIN/llvm-profdata" merge -o pgo/perfil.profdata pgo/perfil.profraw; then
+            echo "PERFILOK: pgo/perfil.profdata listo"
+          else
+            echo "SINPERFIL: este NDK no pudo unir el perfil; se compila sin perfil"
+            rm -f pgo/perfil.profdata
+          fi
+
       - name: Configurar
         run: |
+          PGO=""
+          if [ "${{ inputs.modo }}" = "medir" ]; then
+            PGO="-fprofile-instr-generate"
+            echo "MODO MEDIR: el APK guarda perfil.profraw (va lento)"
+          elif [ -f pgo/perfil.profdata ]; then
+            PGO="-fprofile-instr-use=$GITHUB_WORKSPACE/pgo/perfil.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing"
+            echo "MODO FINAL: con perfil de rendimiento"
+          else
+            echo "MODO FINAL: sin perfil de rendimiento"
+          fi
           cmake -S w/runtime -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a \
@@ -311,8 +361,8 @@ jobs:
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DMKW_SETUP_VERSION=punchout-android \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_FLAGS="-O3 -g0 -DNDEBUG -fdata-sections -ffunction-sections -march=armv8-a -mtune=cortex-a76" \
-            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections -Wl,--strip-all"
+            -DCMAKE_CXX_FLAGS="-O3 -g0 -DNDEBUG -fdata-sections -ffunction-sections -march=armv8-a -mtune=cortex-a76 $PGO" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections -Wl,--strip-all $PGO"
 
       - name: Compilar
         run: cmake --build build --target WiiCompiled --parallel "$(nproc)" -- -k 0
@@ -373,6 +423,7 @@ jobs:
                                 Os.dup2(registro.getFD(), 1);
                                 Os.dup2(registro.getFD(), 2);
                                 Os.setenv("HOME", base.getAbsolutePath(), true);
+                                Os.setenv("LLVM_PROFILE_FILE", new File(base, "perfil.profraw").getAbsolutePath(), true);
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
@@ -519,6 +570,11 @@ jobs:
                                             File f = new File(getExternalFilesDir(null), n);
                                             if (f.exists()) Files.copy(f.toPath(), o);
                                         }
+                                    }
+                                    File perfil = new File(getExternalFilesDir(null), "perfil.profraw");
+                                    if (perfil.exists()) {
+                                        File destino = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "perfil.profraw");
+                                        Files.copy(perfil.toPath(), destino.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                                     }
                                     texto.setText("Guardado en Descargas: registro-pow.txt");
                                 } catch (Exception e) {
