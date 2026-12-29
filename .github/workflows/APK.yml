@@ -7,9 +7,9 @@ on:
         description: "medir = APK lento que guarda el perfil; final = APK normal"
         type: choice
         options:
-          - final
           - medir
-        default: final
+          - final
+        default: medir
 
 jobs:
   apk:
@@ -100,6 +100,31 @@ jobs:
                   '    const float exitWidth = ImGui::CalcTextSize("Salir").x + style.FramePadding.x * 2.0f;')
           cambiar(ov, '    if (ImGui::MenuItem("X")) {\n        g_exitPromptOpen = true;\n    }',
                   '    // Deja el juego y vuelve a la pantalla de inicio de la app.\n    if (ImGui::MenuItem("Salir")) {\n        ExitForAuroraWindowClose();\n    }')
+          # El menu salia diminuto: ahora se mide contra el alto de la pantalla.
+          cambiar(ov, "ImGui::GetIO().FontGlobalScale = menuOpen ? 1.35f : 1.0f;",
+                  "const float alto = ImGui::GetIO().DisplaySize.y;\n        const float escala = alto < 700.0f ? 1.4f : (alto < 1000.0f ? 2.0f : 2.6f);\n        ImGui::GetIO().FontGlobalScale = menuOpen ? escala : 1.0f;")
+          # Aurora descarta los toques del telefono, asi que el menu no los veia.
+          # Aqui se le pasan a ImGui a mano mientras el menu esta abierto.
+          raton = "        if (IsMouseActivity(ev->sdl)) {\n            g_lastMouseActivity = Clock::now();\n        }"
+          toque = (raton +
+                   "\n#if defined(__ANDROID__)"
+                   "\n        if (ImGui::GetCurrentContext() != nullptr && (g_topBarVisible || g_exitPromptOpen || g_restartPromptOpen)) {"
+                   "\n            const Uint32 clase = ev->sdl.type;"
+                   "\n            if (clase == SDL_EVENT_FINGER_DOWN || clase == SDL_EVENT_FINGER_MOTION || clase == SDL_EVENT_FINGER_UP) {"
+                   "\n                static bool avisado = false;"
+                   "\n                ImGuiIO& io = ImGui::GetIO();"
+                   "\n                const ImVec2 tam = ImGui::GetMainViewport()->Size;"
+                   "\n                if (!avisado) {"
+                   "\n                    avisado = true;"
+                   "\n                    std::fprintf(stderr, \"[menu] toque del telefono conectado al menu\\n\");"
+                   "\n                }"
+                   "\n                io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);"
+                   "\n                io.AddMousePosEvent(ev->sdl.tfinger.x * tam.x, ev->sdl.tfinger.y * tam.y);"
+                   "\n                io.AddMouseButtonEvent(0, clase != SDL_EVENT_FINGER_UP);"
+                   "\n            }"
+                   "\n        }"
+                   "\n#endif")
+          cambiar(ov, raton, toque)
           
           mem = "w/runtime/src/guest_flat_memory.cpp"
           cambiar(mem, 'memfd_create("wiicompiled-guest-ram", MFD_CLOEXEC)', 'static_cast<int>(syscall(__NR_memfd_create, "wiicompiled-guest-ram", 1u))')
@@ -197,7 +222,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 28-dic atras-v2 pgo-v2\n");
+              std::fprintf(stderr, " | 29-dic toque-v3 pgo-v3\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) return;
@@ -449,7 +474,7 @@ jobs:
                                 Os.setenv("HOME", base.getAbsolutePath(), true);
                                 Os.setenv("LLVM_PROFILE_FILE", new File(base, "perfil.profraw").getAbsolutePath(), true);
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
-                                System.out.println("[apk] 28-dic atras-v2 pgo-v2");
+                                System.out.println("[apk] 29-dic toque-v3 pgo-v3");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                             } catch (Exception e) {
