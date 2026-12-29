@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       modo:
-        description: "medir = APK lento que guarda el perfil; final = APK normal"
+        description: "sin = APK normal sin perfil (rapido); final = APK con perfil; medir = APK lento que guarda el perfil"
         type: choice
         options:
-          - medir
+          - sin
           - final
-        default: medir
+          - medir
+        default: sin
 
 jobs:
   apk:
@@ -222,7 +223,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 29-dic toque-v3 pgo-v3\n");
+              std::fprintf(stderr, " | 30-dic sin-pgo-v1\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) return;
@@ -417,7 +418,9 @@ jobs:
           MODO="${{ inputs.modo }}"
           PGO=""
           MEDIR=0
-          if [ "$MODO" = "medir" ]; then
+          if [ "$MODO" = "sin" ]; then
+            echo "MODO SIN PGO: compilo sin perfil de rendimiento"
+          elif [ "$MODO" = "medir" ]; then
             MEDIR=1
             PGO="-fprofile-instr-generate"
             echo "MODO MEDIR: el APK guarda perfil.profraw (va lento)"
@@ -501,7 +504,7 @@ jobs:
                                 Os.setenv("HOME", base.getAbsolutePath(), true);
                                 Os.setenv("LLVM_PROFILE_FILE", new File(base, "perfil.profraw").getAbsolutePath(), true);
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
-                                System.out.println("[apk] 29-dic toque-v3 pgo-v3");
+                                System.out.println("[apk] 30-dic sin-pgo-v1");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                             } catch (Exception e) {
