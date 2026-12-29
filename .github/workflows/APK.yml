@@ -139,7 +139,8 @@ jobs:
           cat > w/runtime/src/pow_afinidad.cpp <<'CPP'
           // Reparte los hilos entre los nucleos del telefono.
           // Nucleo 1 (el mas rapido): hilo del juego. Nucleo 2: dibujo (GX worker). Resto: los demas.
-          // Si existe $XDG_DATA_HOME/sin_nucleos_rapidos no toca nada (lo apaga el menu del juego).
+          // Si existe $XDG_DATA_HOME/sin_nucleos_rapidos no toca los hilos (casilla desmarcada)
+          // y deja escrito en vigilante.txt que la afinidad esta apagada.
 
           #ifdef __ANDROID__
 
@@ -223,10 +224,20 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 30-dic sin-pgo-v1\n");
+              std::fprintf(stderr, " | 31-dic estado-v1\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
-              if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) return;
+              if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) {
+                  // Casilla desmarcada: no se toca ningun hilo. Se reescribe vigilante.txt
+                  // para que el registro guardado diga la verdad y no quede el de una corrida vieja.
+                  const int fd = open((carpeta + "/vigilante.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                  if (fd >= 0) {
+                      const char* linea = "MEDIDOR\nnucleos rapidos: APAGADO (casilla desmarcada)\n";
+                      write(fd, linea, std::strlen(linea));
+                      close(fd);
+                  }
+                  return;
+              }
 
               std::vector<std::pair<long, int>> cpus;
               for (int i = 0; i < 16; ++i) {
@@ -504,9 +515,19 @@ jobs:
                                 Os.setenv("HOME", base.getAbsolutePath(), true);
                                 Os.setenv("LLVM_PROFILE_FILE", new File(base, "perfil.profraw").getAbsolutePath(), true);
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
-                                System.out.println("[apk] 30-dic sin-pgo-v1");
+                                System.out.println("[apk] 31-dic estado-v1");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
+                                // Deja en el registro (que se borra en cada partida) el estado real de las
+                                // casillas de esta partida, para que nadie tenga que adivinarlo.
+                                System.out.println("[apk] opciones de esta partida: nucleos rapidos="
+                                        + (new File(base, "sin_nucleos_rapidos").exists() ? "NO" : "SI")
+                                        + " | mix_worker="
+                                        + (new File(base, "sin_mix_worker").exists() ? "NO" : "SI")
+                                        + " | opengl="
+                                        + (new File(base, "usar_opengl").exists() ? "SI" : "NO")
+                                        + " | resolucion="
+                                        + (new File(base, "res_05").exists() ? "0.5" : (new File(base, "res_075").exists() ? "0.75" : "1.0")));
                             } catch (Exception e) {
                                 e.printStackTrace();
                             }
@@ -760,7 +781,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 28-dic: perfil PGO y boton atras");
+                            version.setText("APK 31-dic: estado de opciones en el registro");
                             caja.addView(version);
           
                             caja.addView(jugar);
