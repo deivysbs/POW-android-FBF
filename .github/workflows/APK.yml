@@ -372,11 +372,38 @@ jobs:
 
       - name: Unir el perfil de rendimiento (PGO)
         run: |
+          # El perfil pesa mucho. Se puede subir comprimido en .gz o .zip,
+          # en la carpeta pgo/ o en la raiz del repositorio.
+          mkdir -p pgo
+          if [ ! -f pgo/perfil.profraw ] && [ -f perfil.profraw ]; then
+            cp perfil.profraw pgo/perfil.profraw
+          fi
           if [ ! -f pgo/perfil.profraw ]; then
-            echo "SINPERFIL: no hay pgo/perfil.profraw; se compila sin perfil"
+            for f in pgo/*.gz *.gz; do
+              if [ -f "$f" ]; then
+                echo "Descomprimo el perfil $f"
+                gunzip -c "$f" > pgo/perfil.profraw
+                break
+              fi
+            done
+          fi
+          if [ ! -f pgo/perfil.profraw ]; then
+            for f in pgo/*.zip *.zip; do
+              if [ -f "$f" ]; then
+                echo "Descomprimo el perfil $f"
+                unzip -o -j "$f" -d pgo/ >/dev/null
+                break
+              fi
+            done
+          fi
+          if [ ! -f pgo/perfil.profraw ] && ls pgo/*.profraw >/dev/null 2>&1; then
+            mv "$(ls -S pgo/*.profraw | head -1)" pgo/perfil.profraw
+          fi
+          if [ ! -f pgo/perfil.profraw ]; then
+            echo "SINPERFIL: no hay perfil en el repositorio; se compila sin perfil"
             exit 0
           fi
-          ls -l pgo/perfil.profraw
+          ls -lh pgo/perfil.profraw
           BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           if "$BIN/llvm-profdata" merge -o pgo/perfil.profdata pgo/perfil.profraw; then
             echo "PERFILOK: pgo/perfil.profdata listo"
