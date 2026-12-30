@@ -173,8 +173,13 @@ jobs:
           # bloques y para ARMv8.0 generico. Paso a -O3, con SLP y ARMv8.2 (el telefono es
           # Cortex-A76 + A55). Se mantiene -fno-fast-math: la coma flotante de la Wii no se toca.
           pp = "w/runtime/cmake/PublicProducts.cmake"
-          cambiar(pp, "-O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} ${MKW_TRANSLATED_VECTOR_OPTIONS} -mllvm -hot-cold-split=true", "-O3 ${MKW_TRANSLATED_PPC_FP_OPTIONS} ${MKW_TRANSLATED_VECTOR_OPTIONS} -mllvm -hot-cold-split=true")
-          cambiar(pp, "set(MKW_TRANSLATED_VECTOR_OPTIONS -fno-slp-vectorize)", "set(MKW_TRANSLATED_VECTOR_OPTIONS \"\")")
+          cambiar(pp, "-O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS}", "-O3 ${MKW_TRANSLATED_PPC_FP_OPTIONS}")
+          # El commit que compila GitHub pone -fno-slp-vectorize en la misma linea de -O2.
+          texto = open(pp).read()
+          texto = texto.replace("set(MKW_TRANSLATED_VECTOR_OPTIONS -fno-slp-vectorize)", 'set(MKW_TRANSLATED_VECTOR_OPTIONS "")')
+          texto = texto.replace(" -fno-slp-vectorize", "")
+          assert "-fno-slp-vectorize" not in texto, "No pude quitar -fno-slp-vectorize de PublicProducts.cmake"
+          open(pp, "w").write(texto)
           
           mem = "w/runtime/src/guest_flat_memory.cpp"
           cambiar(mem, 'memfd_create("wiicompiled-guest-ram", MFD_CLOEXEC)', 'static_cast<int>(syscall(__NR_memfd_create, "wiicompiled-guest-ram", 1u))')
