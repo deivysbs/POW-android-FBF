@@ -224,7 +224,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 31-dic estado-v1\n");
+              std::fprintf(stderr, " | 31-dic perfil-v1\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) {
@@ -515,7 +515,9 @@ jobs:
                                 Os.setenv("HOME", base.getAbsolutePath(), true);
                                 Os.setenv("LLVM_PROFILE_FILE", new File(base, "perfil.profraw").getAbsolutePath(), true);
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
-                                System.out.println("[apk] 31-dic estado-v1");
+                                // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
+                                Os.setenv("REPUNCHED_PROFILE", "1", true);
+                                System.out.println("[apk] 31-dic perfil-v1");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
@@ -781,7 +783,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 31-dic: estado de opciones en el registro");
+                            version.setText("APK 31-dic: perfil por etapas y estado de opciones");
                             caja.addView(version);
           
                             caja.addView(jugar);
