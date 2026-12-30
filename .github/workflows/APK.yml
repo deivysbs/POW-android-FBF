@@ -191,10 +191,12 @@ jobs:
       - name: Reparto de nucleos (afinidad)
         run: |
           cat > w/runtime/src/pow_afinidad.cpp <<'CPP'
-          // Reparte los hilos entre los nucleos del telefono.
-          // Nucleo 1 (el mas rapido): hilo del juego. Nucleo 2: dibujo (GX worker). Resto: los demas.
-          // Si existe $XDG_DATA_HOME/sin_nucleos_rapidos no toca los hilos (casilla desmarcada)
-          // y deja escrito en vigilante.txt que la afinidad esta apagada.
+          // Reparte los hilos entre los nucleos del telefono (siempre activo).
+          // Nucleo 1 (el mas rapido): hilo del juego.
+          // Nucleo 2 (el otro rapido): FIFO de Aurora y GX worker.
+          // Resto (los 6 lentos): dibujo (Aurora render), Mali, audio y demas.
+          // Asi los dos nucleos rapidos trabajan para el juego y la cola GX, y el
+          // resto del proceso usa los 6 nucleos lentos (mas CPU total = mas calor).
 
           #ifdef __ANDROID__
 
@@ -231,10 +233,15 @@ jobs:
               return s;
           }
 
-          // Hilos que no son el del juego ni el del dibujo.
+          // Hilos que no son el del juego.
           bool PowEsOtro(const std::string& n) {
               return n.rfind("Aurora", 0) == 0 || n.rfind("mali-", 0) == 0 ||
                      n == "AudioTrack" || n.rfind("mix", 0) == 0 || n.rfind("SDL", 0) == 0;
+          }
+
+          // Hilos de la cola GX: van al segundo nucleo rapido.
+          bool PowEsFifo(const std::string& n) {
+              return n == "GX worker" || n.rfind("Aurora FIFO", 0) == 0;
           }
 
           void PowFijar(int tid, const cpu_set_t& set) {
@@ -278,21 +285,9 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 35-dic nativo-v2\n");
+              std::fprintf(stderr, " | 37-dic nativo-v4\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
-              if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) {
-                  // Casilla desmarcada: no se toca ningun hilo. Se reescribe vigilante.txt
-                  // para que el registro guardado diga la verdad y no quede el de una corrida vieja.
-                  const int fd = open((carpeta + "/vigilante.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                  if (fd >= 0) {
-                      const char* linea = "MEDIDOR\nnucleos rapidos: APAGADO (casilla desmarcada)\n";
-                      write(fd, linea, std::strlen(linea));
-                      close(fd);
-                  }
-                  return;
-              }
-
               std::vector<std::pair<long, int>> cpus;
               for (int i = 0; i < 16; ++i) {
                   const std::string v = PowLeer("/sys/devices/system/cpu/cpu" + std::to_string(i) +
@@ -304,23 +299,23 @@ jobs:
               std::sort(cpus.begin(), cpus.end(),
                         [](const std::pair<long, int>& a, const std::pair<long, int>& b) { return a.first > b.first; });
               const int nucleoJuego = cpus[0].second;
-              const int nucleoDibujo = cpus.size() > 1 ? cpus[1].second : cpus[0].second;
+              const int nucleoFifo = cpus.size() > 1 ? cpus[1].second : cpus[0].second;
 
-              cpu_set_t setJuego, setDibujo, setResto;
+              cpu_set_t setJuego, setFifo, setResto;
               CPU_ZERO(&setJuego);
               CPU_SET(nucleoJuego, &setJuego);
-              CPU_ZERO(&setDibujo);
-              CPU_SET(nucleoDibujo, &setDibujo);
+              CPU_ZERO(&setFifo);
+              CPU_SET(nucleoFifo, &setFifo);
               CPU_ZERO(&setResto);
               for (const auto& c : cpus) {
-                  if (c.second != nucleoJuego && c.second != nucleoDibujo) CPU_SET(c.second, &setResto);
+                  if (c.second != nucleoJuego && c.second != nucleoFifo) CPU_SET(c.second, &setResto);
               }
 
-              std::thread([carpeta, nucleoJuego, nucleoDibujo, setJuego, setDibujo, setResto] {
+              std::thread([carpeta, nucleoJuego, nucleoFifo, setJuego, setFifo, setResto] {
                   const int fd = open((carpeta + "/vigilante.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
                   if (fd >= 0) {
-                      const std::string cab = "MEDIDOR\nnucleos rapidos: juego en n" + std::to_string(nucleoJuego) +
-                                              ", dibujo en n" + std::to_string(nucleoDibujo) + "\n";
+                      const std::string cab = "MEDIDOR\nreparto de nucleos: juego en n" + std::to_string(nucleoJuego) +
+                                              ", FIFO en n" + std::to_string(nucleoFifo) + ", el resto en los demas\n";
                       write(fd, cab.data(), cab.size());
                   }
 
@@ -373,7 +368,7 @@ jobs:
                       int tidJuego = -1;
                       unsigned long usoJuego = 0;
                       for (const auto& v : vistos) {
-                          if (v.nombre == "GX worker" || PowEsOtro(v.nombre)) continue;
+                          if (PowEsFifo(v.nombre) || PowEsOtro(v.nombre)) continue;
                           if (v.uso > usoJuego) {
                               usoJuego = v.uso;
                               tidJuego = v.tid;
@@ -382,8 +377,8 @@ jobs:
 
                       std::vector<std::pair<unsigned long, std::string>> lista;
                       for (const auto& v : vistos) {
-                          if (v.nombre == "GX worker") {
-                              PowFijar(v.tid, setDibujo);
+                          if (PowEsFifo(v.nombre)) {
+                              PowFijar(v.tid, setFifo);
                           } else if (v.tid == tidJuego && usoJuego > 0) {
                               PowFijar(v.tid, setJuego);
                           } else {
@@ -434,12 +429,24 @@ jobs:
           //   801F1A00: escribe los registros de scissor/blend por el FIFO.
           //   801F2A5C: escribe el registro BP 0x174 y dos constantes por el FIFO.
           //   801F071C: escribe el registro BP 0x22C por el FIFO.
+          //   801F3F00 / 801F3F2C: escriben el registro BP 0x220 (bits 3 y 4).
+          //   801F3F58: escribe el registro BP 0x228 (4 bits).
+          //   801BBC1C / 801BBC68: fijan un valor GX si cambio (con cache en r13).
+          //   801BBD00 / 801BBD80 / 801BBD9C: guardan, apartan y restauran ese valor GX.
+          //   8015039C: devuelve la tabla de objetos [r13-0x3EC8].
+          //   80150980: busca un objeto en la tabla por indice (0xFFFF = ninguno).
+          //   801F2254: calcula tamanos (r3..r5) y devuelve 3 resultados por puntero.
+          //   801F11F4: fija el modo de mezcla (BP 0x24C) y el tamano (BP 0x248).
           //   801BDCA8: dibujo del personaje (prepara el estado GX y llama al objeto).
+          //   801C0BE0: calculo de vertices (rota y mezcla vertices y direcciones por hueso).
+          //   80132098: mezcla de dos vectores de 4 flotantes (camara/movimiento).
 
           #include "hle_stubs.h"
           #include "memory.h"
 
+          #include <cmath>
           #include <cstdint>
+          #include <cstdio>
           #include <cstring>
 
           // ---- Utilidades de bits (mismo comportamiento que las instrucciones PPC) ----
@@ -466,6 +473,77 @@ jobs:
           // rlwinm rA, rS, sh, mb, me
           static uint32_t PowRlwinm(uint32_t s, uint32_t sh, uint32_t mb, uint32_t me) {
               return PowRotar(s, sh) & PowMascara(mb, me);
+          }
+
+          // ---- Flotantes y pares de la FPU de la Wii ----
+          // Un registro de la FPU guarda dos flotantes: ps0 (el primero) y ps1.
+          // psq_l con w=0 carga dos; con w=1 carga uno en ps0 y pone ps1 = 1.0.
+          // psq_st con w=1 guarda ps0.
+
+          static float PowLeerFloat(uint32_t addr) {
+              const uint32_t w = Memory::Read32(addr);
+              float f;
+              std::memcpy(&f, &w, sizeof f);
+              return f;
+          }
+
+          static void PowEscribirFloat(uint32_t addr, float f) {
+              uint32_t w;
+              std::memcpy(&w, &f, sizeof w);
+              Memory::Write32(addr, w);
+          }
+
+          struct PowPar {
+              float x; // ps0
+              float y; // ps1
+          };
+
+          static PowPar PowParLeer(uint32_t addr) {
+              return PowPar{PowLeerFloat(addr), PowLeerFloat(addr + 4u)};
+          }
+
+          static void PowParEscribir(uint32_t addr, PowPar p) {
+              PowEscribirFloat(addr, p.x);
+              PowEscribirFloat(addr + 4u, p.y);
+          }
+
+          // psq_l con w=1: ps0 = valor, ps1 = 1.0
+          static PowPar PowSoloLeer(uint32_t addr) {
+              return PowPar{PowLeerFloat(addr), 1.0f};
+          }
+
+          // psq_st con w=1: guarda ps0
+          static void PowSoloEscribir(uint32_t addr, PowPar p) {
+              PowEscribirFloat(addr, p.x);
+          }
+
+          // ps_muls0: cada parte de a multiplicada por ps0(c). ps_muls1: por ps1(c).
+          static PowPar PowParPorEscalar(const PowPar a, const PowPar c, bool usarPs1) {
+              const float s = usarPs1 ? c.y : c.x;
+              return PowPar{a.x * s, a.y * s};
+          }
+
+          // ps_madds0 Fd, Fa, Fc, Fb: Fd = Fa * ps0(Fc) + Fb (una sola redondez).
+          static PowPar PowParMaddS0(const PowPar a, const PowPar c, const PowPar b) {
+              return PowPar{std::fmaf(a.x, c.x, b.x), std::fmaf(a.y, c.x, b.y)};
+          }
+
+          // ps_madds1: Fd = Fa * ps1(Fc) + Fb.
+          static PowPar PowParMaddS1(const PowPar a, const PowPar c, const PowPar b) {
+              return PowPar{std::fmaf(a.x, c.y, b.x), std::fmaf(a.y, c.y, b.y)};
+          }
+
+          // ps_add
+          static PowPar PowParSuma(const PowPar a, const PowPar b) {
+              return PowPar{a.x + b.x, a.y + b.y};
+          }
+
+          // ps0 de un registro de la FPU del contexto (los 32 bits altos).
+          static float PowLeerFprPs0(const CpuContext* ctx, int n) {
+              const uint32_t bits = static_cast<uint32_t>(ctx->fpr[n].raw >> 32);
+              float f;
+              std::memcpy(&f, &bits, sizeof f);
+              return f;
           }
 
           // ---- Escritura de registros BP por el FIFO (byte 0x61 + palabra) ----
@@ -677,6 +755,207 @@ jobs:
           }
           PPC_NATIVE_OVERRIDE_VOID(801F071C, POW_801F071C, (CpuContext* ctx), (ctx));
 
+          // ---- 801F3F00(r3) / 801F3F2C(r3): registro BP 0x220, bit 3 o bit 4 ----
+          static void PowGX_801F3F00(uint32_t gx, uint32_t r3) {
+              uint32_t w = Memory::Read32(gx + 0x220u);
+              w = (w & ~0x8u) | ((r3 & 1u) << 3);
+              uint8_t paquete[5];
+              (void)PowBP(paquete, w);
+              GX_HLE_FIFO_WriteBurst(paquete, 5u);
+              Memory::Write32(gx + 0x220u, w);
+              Memory::Write16(gx + 2u, 0);
+          }
+          extern "C" void POW_801F3F00(CpuContext* ctx) {
+              PowGX_801F3F00(PowEstadoGX(ctx), ctx->gpr[3]);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801F3F00, POW_801F3F00, (CpuContext* ctx), (ctx));
+
+          static void PowGX_801F3F2C(uint32_t gx, uint32_t r3) {
+              uint32_t w = Memory::Read32(gx + 0x220u);
+              w = (w & ~0x10u) | ((r3 & 1u) << 4);
+              uint8_t paquete[5];
+              (void)PowBP(paquete, w);
+              GX_HLE_FIFO_WriteBurst(paquete, 5u);
+              Memory::Write32(gx + 0x220u, w);
+              Memory::Write16(gx + 2u, 0);
+          }
+          extern "C" void POW_801F3F2C(CpuContext* ctx) {
+              PowGX_801F3F2C(PowEstadoGX(ctx), ctx->gpr[3]);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801F3F2C, POW_801F3F2C, (CpuContext* ctx), (ctx));
+
+          // ---- 801F3F58(r3, r4, r5): registro BP 0x228 ----
+          //   bits 0..4 = r3[0] | (r4[0..2] << 1) | (r5[0] << 4)
+          static void PowGX_801F3F58(uint32_t gx, uint32_t r3, uint32_t r4, uint32_t r5) {
+              uint32_t w = Memory::Read32(gx + 0x228u);
+              w = (w & ~0x1Fu) | (r3 & 1u) | ((r4 & 7u) << 1) | ((r5 & 1u) << 4);
+              uint8_t paquete[5];
+              (void)PowBP(paquete, w);
+              GX_HLE_FIFO_WriteBurst(paquete, 5u);
+              Memory::Write32(gx + 0x228u, w);
+              Memory::Write16(gx + 2u, 0);
+          }
+          extern "C" void POW_801F3F58(CpuContext* ctx) {
+              PowGX_801F3F58(PowEstadoGX(ctx), ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801F3F58, POW_801F3F58, (CpuContext* ctx), (ctx));
+
+          // ---- 801BBC1C(valor) / 801BBC68(valor): valor GX con cache en r13 ----
+          //   Si el valor no es el guardado, llama a 801F3F00 / 801F3F2C y lo guarda.
+          //   Devuelve el valor anterior (byte sin signo).
+          extern "C" void POW_801BBC1C(CpuContext* ctx) {
+              const uint32_t r13 = ctx->gpr[13];
+              const uint32_t anterior = Memory::Read8(r13 - 0x3B0Eu);
+              const uint32_t valor = ctx->gpr[3];
+              if (valor != anterior) {
+                  PowGX_801F3F00(PowEstadoGX(ctx), valor & 0xFFu);
+                  Memory::Write8(r13 - 0x3B0Eu, valor & 0xFFu);
+              }
+              ctx->gpr[3] = anterior;
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801BBC1C, POW_801BBC1C, (CpuContext* ctx), (ctx));
+
+          extern "C" void POW_801BBC68(CpuContext* ctx) {
+              const uint32_t r13 = ctx->gpr[13];
+              const uint32_t anterior = Memory::Read8(r13 - 0x3B0Du);
+              const uint32_t valor = ctx->gpr[3];
+              if (valor != anterior) {
+                  PowGX_801F3F2C(PowEstadoGX(ctx), valor & 0xFFu);
+                  Memory::Write8(r13 - 0x3B0Du, valor & 0xFFu);
+              }
+              ctx->gpr[3] = anterior;
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801BBC68, POW_801BBC68, (CpuContext* ctx), (ctx));
+
+          // ---- 801BBD00(a, b, c): fija el estado 0x228 si cambio ----
+          //   Cache: byte [r13-0x3B0B], palabra [r13-0x3B08], byte [r13-0x3B00].
+          extern "C" void POW_801BBD00(CpuContext* ctx) {
+              const uint32_t r13 = ctx->gpr[13];
+              const uint32_t a = ctx->gpr[3];
+              const uint32_t b = ctx->gpr[4];
+              const uint32_t c = ctx->gpr[5];
+              if (Memory::Read8(r13 - 0x3B0Bu) != a || Memory::Read32(r13 - 0x3B08u) != b ||
+                  Memory::Read8(r13 - 0x3B00u) != c) {
+                  PowGX_801F3F58(PowEstadoGX(ctx), a & 0xFFu, b, c & 0xFFu);
+                  Memory::Write8(r13 - 0x3B0Bu, a & 0xFFu);
+                  Memory::Write32(r13 - 0x3B08u, b);
+                  Memory::Write8(r13 - 0x3B00u, c & 0xFFu);
+              }
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801BBD00, POW_801BBD00, (CpuContext* ctx), (ctx));
+
+          // ---- 801BBD80(): aparta la cache actual ----
+          extern "C" void POW_801BBD80(CpuContext* ctx) {
+              const uint32_t r13 = ctx->gpr[13];
+              Memory::Write8(r13 - 0x3B0Au, Memory::Read8(r13 - 0x3B0Bu));
+              Memory::Write32(r13 - 0x3B04u, Memory::Read32(r13 - 0x3B08u));
+              Memory::Write8(r13 - 0x3AFFu, Memory::Read8(r13 - 0x3B00u));
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801BBD80, POW_801BBD80, (CpuContext* ctx), (ctx));
+
+          // ---- 801BBD9C(): restaura la cache apartada y reenvia 801F3F58 ----
+          extern "C" void POW_801BBD9C(CpuContext* ctx) {
+              const uint32_t r13 = ctx->gpr[13];
+              const uint32_t a = Memory::Read8(r13 - 0x3B0Au);
+              const uint32_t b = Memory::Read32(r13 - 0x3B04u);
+              const uint32_t c = Memory::Read8(r13 - 0x3AFFu);
+              Memory::Write8(r13 - 0x3B0Bu, a);
+              Memory::Write32(r13 - 0x3B08u, b);
+              Memory::Write8(r13 - 0x3B00u, c);
+              PowGX_801F3F58(PowEstadoGX(ctx), a, b, c);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801BBD9C, POW_801BBD9C, (CpuContext* ctx), (ctx));
+
+          // ---- 8015039C(): devuelve la tabla de objetos ----
+          extern "C" void POW_8015039C(CpuContext* ctx) {
+              ctx->gpr[3] = Memory::Read32(ctx->gpr[13] - 0x3EC8u);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(8015039C, POW_8015039C, (CpuContext* ctx), (ctx));
+
+          // ---- 80150980(tabla, indice*): objeto[indice]; 0xFFFF devuelve 0 ----
+          extern "C" void POW_80150980(CpuContext* ctx) {
+              const uint32_t tabla = ctx->gpr[3];
+              const uint32_t pindice = ctx->gpr[4];
+              const uint32_t indice = Memory::Read32(pindice);
+              if (indice == 0xFFFFu) {
+                  ctx->gpr[3] = 0u;
+              } else {
+                  const uint32_t base = Memory::Read32(tabla + 4u);
+                  ctx->gpr[3] = Memory::Read32(base + indice * 4u);
+              }
+          }
+          PPC_NATIVE_OVERRIDE_VOID(80150980, POW_80150980, (CpuContext* ctx), (ctx));
+
+          // ---- 801F2254(tipo, ancho, alto, &x, &y, &z) ----
+          //   Tabla de 61 entradas: r11/r12 = 3/3, 3/2, 2/2 o 0/0.
+          //   x = (ancho + (1<<r11) - 1) >> r11;  y = (alto + (1<<r12) - 1) >> r12;
+          //   z = 2 si tipo es 6 o 0x16; si no, 1.  Todo con enteros con signo.
+          static void PowGX_801F2254(uint32_t tipo, uint32_t ancho, uint32_t alto, uint32_t* px, uint32_t* py, uint32_t* pz) {
+              uint32_t r11 = 0;
+              uint32_t r12 = 0;
+              if (tipo <= 0x3Cu) {
+                  static const uint8_t kClase[61] = {
+                      0, 1, 1, 2, 2, 2, 2, 3, 0, 1, 2, 3, 3, 3, 0, 3, 3, 1, 3, 2, 3, 3, 2, 3,
+                      3, 3, 3, 3, 3, 3, 3, 3, 0, 3, 1, 2, 3, 3, 3, 1, 1, 1, 1, 2, 2, 3, 3, 3,
+                      0, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 3, 2};
+                  const uint8_t clase = kClase[tipo];
+                  if (clase == 0u) {
+                      r11 = 3u;
+                      r12 = 3u;
+                  } else if (clase == 1u) {
+                      r11 = 3u;
+                      r12 = 2u;
+                  } else if (clase == 2u) {
+                      r11 = 2u;
+                      r12 = 2u;
+                  }
+              }
+              if (ancho == 0u) ancho = 1u;
+              if (alto == 0u) alto = 1u;
+              const int32_t x = static_cast<int32_t>(ancho + (1u << r11) - 1u) >> r11;
+              const int32_t y = static_cast<int32_t>(alto + (1u << r12) - 1u) >> r12;
+              *px = static_cast<uint32_t>(x);
+              *py = static_cast<uint32_t>(y);
+              *pz = (tipo == 6u || tipo == 0x16u) ? 2u : 1u;
+          }
+          extern "C" void POW_801F2254(CpuContext* ctx) {
+              uint32_t x = 0, y = 0, z = 0;
+              PowGX_801F2254(ctx->gpr[3], ctx->gpr[4], ctx->gpr[5], &x, &y, &z);
+              Memory::Write32(ctx->gpr[6], x);
+              Memory::Write32(ctx->gpr[7], y);
+              Memory::Write32(ctx->gpr[8], z);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801F2254, POW_801F2254, (CpuContext* ctx), (ctx));
+
+          // ---- 801F11F4(tipo, ancho, alto, modo): reduce r3/r4 y fija BP 0x24C y 0x248 ----
+          extern "C" void POW_801F11F4(CpuContext* ctx) {
+              const uint32_t gx = PowEstadoGX(ctx);
+              const uint32_t tipo = ctx->gpr[3];
+              const uint32_t ancho = ctx->gpr[4];
+              const uint32_t alto = ctx->gpr[5];
+              const uint32_t modo = ctx->gpr[6];
+              uint32_t r31 = (tipo == 0x13u) ? 0xBu : (alto & 0xFu);
+
+              Memory::Write8(gx + 0x250u, 0);
+              const uint32_t v = ((alto <= 3u) || alto == 0x26u) ? 3u : 2u;
+              uint32_t w = Memory::Read32(gx + 0x24Cu);
+              w = (w & ~0x18000u) | ((v & 3u) << 15);
+              Memory::Write32(gx + 0x24Cu, w);
+              Memory::Write8(gx + 0x250u, (alto >> 4) & 1u);
+
+              uint32_t outA = 0, outB = 0, outC = 0;
+              PowGX_801F2254(alto, tipo, ancho, &outA, &outB, &outC);
+
+              w = Memory::Read32(gx + 0x24Cu);
+              w = (w & ~0x8u) | (((r31 >> 3) & 1u) << 3);
+              Memory::Write32(gx + 0x24Cu, w);
+              Memory::Write32(gx + 0x248u, 0x4D000000u | ((outA * outC) & 0x3FFu));
+              w = Memory::Read32(gx + 0x24Cu);
+              w = (w & ~0x270u) | ((modo & 1u) << 9) | ((r31 & 7u) << 4);
+              Memory::Write32(gx + 0x24Cu, w);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801F11F4, POW_801F11F4, (CpuContext* ctx), (ctx));
+
           // ---- Llamada a una funcion traducida del juego desde codigo nativo ----
           // Guarda los registros que el llamador necesita, pone los argumentos en r3..r6
           // y llama. Al salir del bloque se restauran los registros y el puntero de pila.
@@ -714,7 +993,129 @@ jobs:
                   const uint32_t vt = Memory::Read32(objeto);
                   return Llamar(Memory::Read32(vt + desplazamiento), objeto);
               }
+
+              // Llamada que devuelve el resultado en f1 (ps0), como 801B85E8.
+              float LlamarF(uint32_t destino, uint32_t a3 = 0, uint32_t a4 = 0) {
+                  ctx->gpr[3] = a3;
+                  ctx->gpr[4] = a4;
+                  InvokeIndirectCpu(destino, ctx);
+                  return PowLeerFprPs0(ctx, 1);
+              }
           };
+
+          // ---- 801C0BE0(n, matrices, partes, srcA, dstA, srcB, dstB): vertices ----
+          // Por cada parte (0x18 bytes): pone a cero el vertice de dstA y el de dstB, y
+          // suma (con peso) cada vertice girado por la matriz de su hueso.
+          //   parte: pesos float[4] en +0, indices de hueso (bytes) en +0x10, cuenta en +0x14
+          //   matriz: 64 bytes (m0..m15); vertice: 12 bytes (x, y, z)
+          //   srcA/dstA: posicion (con traslado m12..m15); srcB/dstB: direccion (sin traslado)
+          extern "C" void POW_801C0BE0(CpuContext* ctx) {
+              const int32_t n = static_cast<int32_t>(ctx->gpr[3]);
+              const uint32_t matrices = ctx->gpr[4];
+              const uint32_t partes = ctx->gpr[5];
+              const uint32_t srcA = ctx->gpr[6];
+              const uint32_t dstA = ctx->gpr[7];
+              const uint32_t srcB = ctx->gpr[9];
+              const uint32_t dstB = ctx->gpr[10];
+              for (int32_t k = 0; k < n; ++k) {
+                  const uint32_t parte = partes + static_cast<uint32_t>(k) * 0x18u;
+                  const uint32_t pa = srcA + static_cast<uint32_t>(k) * 0xCu;
+                  const uint32_t qa = dstA + static_cast<uint32_t>(k) * 0xCu;
+                  const uint32_t pb = srcB + static_cast<uint32_t>(k) * 0xCu;
+                  const uint32_t qb = dstB + static_cast<uint32_t>(k) * 0xCu;
+                  PowPar cero{0.0f, 0.0f};
+                  PowParEscribir(qa, cero);
+                  PowSoloEscribir(qa + 8u, cero);
+                  PowParEscribir(qb, cero);
+                  PowSoloEscribir(qb + 8u, cero);
+
+                  const uint32_t cuenta = Memory::Read8(parte + 0x14u);
+                  for (uint32_t i = 0; i < cuenta; ++i) {
+                      const PowPar peso{PowLeerFloat(parte + i * 4u), 1.0f};
+                      const uint32_t indice = Memory::Read8(parte + 0x10u + i);
+                      const uint32_t m = matrices + indice * 64u;
+                      const PowPar c0 = PowParLeer(m);          // m0, m1
+                      const PowPar c1 = PowParLeer(m + 8u);     // m2, m3
+                      const PowPar c2 = PowParLeer(m + 16u);    // m4, m5
+                      const PowPar c3 = PowParLeer(m + 24u);    // m6, m7
+                      const PowPar c4 = PowParLeer(m + 32u);    // m8, m9
+                      const PowPar c5 = PowParLeer(m + 40u);    // m10, m11
+                      const PowPar c6 = PowParLeer(m + 48u);    // m12, m13
+                      const PowPar c7 = PowParLeer(m + 56u);    // m14, m15
+
+                      // Posicion: matriz completa (con traslado), acumulada en dstA.
+                      {
+                          const PowPar v = PowParLeer(pa);
+                          const PowPar z = PowSoloLeer(pa + 8u);
+                          PowPar t10 = PowParPorEscalar(c0, v, false);
+                          PowPar t11 = PowParPorEscalar(c1, v, false);
+                          t10 = PowParMaddS1(c2, v, t10);
+                          t11 = PowParMaddS1(c3, v, t11);
+                          t10 = PowParMaddS0(c4, z, t10);
+                          t11 = PowParMaddS0(c5, z, t11);
+                          t10 = PowParSuma(c6, t10);
+                          t11 = PowParSuma(c7, t11);
+                          const PowPar d = PowParLeer(qa);
+                          const PowPar dz = PowSoloLeer(qa + 8u);
+                          t10 = PowParMaddS0(t10, peso, d);
+                          t11 = PowParMaddS0(t11, peso, dz);
+                          PowParEscribir(qa, t10);
+                          PowSoloEscribir(qa + 8u, t11);
+                      }
+                      // Direccion: solo la parte 3x3 (sin traslado), acumulada en dstB.
+                      {
+                          const PowPar v = PowParLeer(pb);
+                          const PowPar z = PowSoloLeer(pb + 8u);
+                          PowPar t10 = PowParPorEscalar(c0, v, false);
+                          PowPar t11 = PowParPorEscalar(c1, v, false);
+                          t10 = PowParMaddS1(c2, v, t10);
+                          t11 = PowParMaddS1(c3, v, t11);
+                          t10 = PowParMaddS0(c4, z, t10);
+                          t11 = PowParMaddS0(c5, z, t11);
+                          const PowPar d = PowParLeer(qb);
+                          const PowPar dz = PowSoloLeer(qb + 8u);
+                          t10 = PowParMaddS0(t10, peso, d);
+                          t11 = PowParMaddS0(t11, peso, dz);
+                          PowParEscribir(qb, t10);
+                          PowSoloEscribir(qb + 8u, t11);
+                      }
+                  }
+              }
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801C0BE0, POW_801C0BE0, (CpuContext* ctx), (ctx));
+
+          // ---- 80132098(destino, A, B): mezcla de dos vectores de 4 flotantes ----
+          //   r = 801B85E8(A, B)  (resultado en f1)
+          //   r > 0: destino = A + t*(B - A)      (t = f1 al entrar)
+          //   r <= 0: destino = A + t*(-B - A)
+          //   luego 801B85E8(destino, destino), 8012371C(1), 801B85EC(destino, destino).
+          extern "C" void POW_80132098(CpuContext* ctx) {
+              const float t = PowLeerFprPs0(ctx, 1);
+              const uint32_t destino = ctx->gpr[3];
+              const uint32_t A = ctx->gpr[4];
+              const uint32_t B = ctx->gpr[5];
+              PowLlamadora l(ctx);
+              const float r = l.LlamarF(0x801B85E8u, A, B);
+              float a[4];
+              float b[4];
+              for (int i = 0; i < 4; ++i) {
+                  a[i] = PowLeerFloat(A + static_cast<uint32_t>(i) * 4u);
+                  b[i] = PowLeerFloat(B + static_cast<uint32_t>(i) * 4u);
+              }
+              if (r > 0.0f) {
+                  for (int i = 0; i < 4; ++i) {
+                      PowEscribirFloat(destino + static_cast<uint32_t>(i) * 4u, std::fmaf(t, b[i] - a[i], a[i]));
+                  }
+              } else {
+                  for (int i = 0; i < 4; ++i) {
+                      PowEscribirFloat(destino + static_cast<uint32_t>(i) * 4u, std::fmaf(t, -b[i] - a[i], a[i]));
+                  }
+              }
+              l.LlamarF(0x801B85E8u, destino, destino);
+              l.Llamar(0x8012371Cu, 1u);
+              ctx->gpr[3] = l.Llamar(0x801B85ECu, destino, destino);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(80132098, POW_80132098, (CpuContext* ctx), (ctx));
 
           // ---- 801BDCA8(objeto): dibujo del personaje ----
           // Prepara el estado GX (registros BP y pila) y llama al objeto para dibujar.
@@ -726,7 +1127,44 @@ jobs:
               const uint32_t marco = ctx->gpr[1];
 
               if (Memory::Read32(obj + 0x24u) != 0u && Memory::Read32(obj + 0x34u) != 0xFFFFu) {
+                  // Aviso unico en el registro: dice a que funcion del juego llama el dibujo.
+                  static int avisos = 0;
+                  if (avisos < 2) {
+                      ++avisos;
+                      const uint32_t hijo = Memory::Read32(obj + 0x1Cu);
+                      const uint32_t vt = hijo != 0u ? Memory::Read32(hijo) : 0u;
+                      const uint32_t dibujo = vt != 0u ? Memory::Read32(vt + 0x10u) : 0u;
+                      const uint32_t gl = Memory::Read32(r13 - 0x3A4Cu);
+                      const uint32_t gvt = gl != 0u ? Memory::Read32(gl) : 0u;
+                      std::fprintf(stderr, "[nativo] dibujo obj=%08X hijo=%08X vtbl=%08X dibuja=%08X global=%08X vtbl=%08X m48=%08X m4C=%08X\n",
+                                   obj, hijo, vt, dibujo, gl, gvt, gvt != 0u ? Memory::Read32(gvt + 0x48u) : 0u,
+                                   gvt != 0u ? Memory::Read32(gvt + 0x4Cu) : 0u);
+                      // Campos de los objetos: sirven para ubicar la camara y decidir que
+                      // se puede saltar cuando algo queda fuera de la vista.
+                      std::fprintf(stderr, "[nativo] obj:");
+                      for (uint32_t i = 0; i < 16u; ++i) std::fprintf(stderr, " %08X", Memory::Read32(obj + i * 4u));
+                      std::fprintf(stderr, "\n[nativo] hijo:");
+                      if (hijo != 0u) {
+                          for (uint32_t i = 0; i < 16u; ++i) std::fprintf(stderr, " %08X", Memory::Read32(hijo + i * 4u));
+                      }
+                      std::fprintf(stderr, "\n[nativo] global:");
+                      if (gl != 0u) {
+                          for (uint32_t i = 0; i < 24u; ++i) std::fprintf(stderr, " %08X", Memory::Read32(gl + i * 4u));
+                      }
+                      std::fprintf(stderr, "\n");
+                      std::fflush(stderr);
+                  }
                   uint32_t r27 = l.Virtual(Memory::Read32(obj + 0x1Cu), 0x10u);
+                  {
+                      static int avisosCam = 0;
+                      if (avisosCam < 2) {
+                          ++avisosCam;
+                          std::fprintf(stderr, "[nativo] r27=%08X:", r27);
+                          for (uint32_t i = 0; i < 12u; ++i) std::fprintf(stderr, " %08X", Memory::Read32(r27 + i * 4u));
+                          std::fprintf(stderr, "\n");
+                          std::fflush(stderr);
+                      }
+                  }
                   const uint32_t r31 = l.Llamar(0x801BBC1Cu, 1u);
                   const uint32_t r30 = l.Llamar(0x801BBC68u, 1u);
                   l.Llamar(0x801BBD80u);
@@ -948,13 +1386,12 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 35-dic nativo-v2");
+                                System.out.println("[apk] 37-dic nativo-v4");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
                                 // casillas de esta partida, para que nadie tenga que adivinarlo.
-                                System.out.println("[apk] opciones de esta partida: nucleos rapidos="
-                                        + (new File(base, "sin_nucleos_rapidos").exists() ? "NO" : "SI")
+                                System.out.println("[apk] opciones de esta partida: nucleos rapidos=FIJO (juego y FIFO en los 2 rapidos)"
                                         + " | mix_worker="
                                         + (new File(base, "sin_mix_worker").exists() ? "NO" : "SI")
                                         + " | opengl="
@@ -1214,7 +1651,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 35-dic: dibujo del personaje en C++ nativo");
+                            version.setText("APK 37-dic: vertices en C++ nativo, reparto de nucleos fijo (mas calor)");
                             caja.addView(version);
           
                             caja.addView(jugar);
