@@ -51,7 +51,7 @@ jobs:
               open(ruta, "w").write(texto.replace(viejo, nuevo, 1))
           
           cambiar("w/runtime/CMakeLists.txt", 'CMAKE_SYSTEM_NAME STREQUAL "Linux" AND', 'CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND')
-          cambiar("w/runtime/cmake/RuntimeLibrary.cmake", "set(MKW_BASELINE_ARCH_FLAG -mcpu=native)", "set(MKW_BASELINE_ARCH_FLAG -O3 -ffast-math -ftree-vectorize -funroll-loops -march=armv8-a -mtune=cortex-a76 -fno-emulated-tls)")
+          cambiar("w/runtime/cmake/RuntimeLibrary.cmake", "set(MKW_BASELINE_ARCH_FLAG -mcpu=native)", "set(MKW_BASELINE_ARCH_FLAG -O3 -ffast-math -ftree-vectorize -funroll-loops -march=armv8.2-a+dotprod+fp16+lse -mtune=cortex-a76 -fno-emulated-tls)")
           cpu = "${ANDROID_NDK}/sources/android/cpufeatures"
           marca = "    set_target_properties(mkw_cryptopp PROPERTIES UNITY_BUILD OFF)"
           cambiar("w/runtime/CMakeLists.txt", marca, f'    target_sources(mkw_cryptopp PRIVATE "{cpu}/cpu-features.c")\n' + f'    target_include_directories(mkw_cryptopp PRIVATE "{cpu}")\n' + marca)
@@ -165,6 +165,16 @@ jobs:
               '    if (fd < 0) return;')
           cambiar(cs, '    dl_iterate_phdr(FindMainBase, &g_symbols.base);', '    g_symbols.base = obj.base;')
           cambiar(cs, 'for (size_t f = 0; f < functions.size() && f < 12; ++f) {', 'for (size_t f = 0; f < functions.size() && f < 30; ++f) {')
+          # Las funciones sin tamano en la tabla (size 0) se quedaban sin nombre: ahora un
+          # punto dentro de ellas se atribuye a la funcion mas cercana por debajo (hasta 64 KB).
+          cambiar(cs, 'if (offset < it->first + std::max<uint64_t>(it->second.first, 1)) {', 'if (offset < it->first + std::max<uint64_t>(it->second.first, 0x10000ull)) {')
+
+          # El codigo del juego (shards traducidos) se compilaba a -O2, sin vectorizar por
+          # bloques y para ARMv8.0 generico. Paso a -O3, con SLP y ARMv8.2 (el telefono es
+          # Cortex-A76 + A55). Se mantiene -fno-fast-math: la coma flotante de la Wii no se toca.
+          pp = "w/runtime/cmake/PublicProducts.cmake"
+          cambiar(pp, "-O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} ${MKW_TRANSLATED_VECTOR_OPTIONS} -mllvm -hot-cold-split=true", "-O3 ${MKW_TRANSLATED_PPC_FP_OPTIONS} ${MKW_TRANSLATED_VECTOR_OPTIONS} -mllvm -hot-cold-split=true")
+          cambiar(pp, "set(MKW_TRANSLATED_VECTOR_OPTIONS -fno-slp-vectorize)", "set(MKW_TRANSLATED_VECTOR_OPTIONS \"\")")
           
           mem = "w/runtime/src/guest_flat_memory.cpp"
           cambiar(mem, 'memfd_create("wiicompiled-guest-ram", MFD_CLOEXEC)', 'static_cast<int>(syscall(__NR_memfd_create, "wiicompiled-guest-ram", 1u))')
@@ -263,7 +273,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 32-dic nombres-v1\n");
+              std::fprintf(stderr, " | 33-dic rapido-v1\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) {
@@ -490,7 +500,7 @@ jobs:
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DMKW_SETUP_VERSION=punchout-android \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_FLAGS="-O3 -g0 -DNDEBUG -fdata-sections -ffunction-sections -march=armv8-a -mtune=cortex-a76 -DPOW_MEDIR=$MEDIR $PGO" \
+            -DCMAKE_CXX_FLAGS="-O3 -g0 -DNDEBUG -fdata-sections -ffunction-sections -march=armv8.2-a+dotprod+fp16+lse -mtune=cortex-a76 -DPOW_MEDIR=$MEDIR $PGO" \
             -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections $PGO"
 
       - name: Compilar
@@ -556,7 +566,7 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 32-dic nombres-v1");
+                                System.out.println("[apk] 33-dic rapido-v1");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
@@ -822,7 +832,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 32-dic: perfil con nombres de funciones del motor");
+                            version.setText("APK 33-dic: codigo del juego a -O3 y ARMv8.2");
                             caja.addView(version);
           
                             caja.addView(jugar);
