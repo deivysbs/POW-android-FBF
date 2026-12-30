@@ -278,7 +278,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 33-dic rapido-v1\n");
+              std::fprintf(stderr, " | 34-dic nativo-v1\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) {
@@ -416,6 +416,86 @@ jobs:
           void powPerfil() {}
 
           #endif
+          CPP
+
+      - name: Piezas nativas del juego (dibujo)
+        run: |
+          cat > w/runtime/src/pow_nativo.cpp <<'CPP'
+          // Piezas nativas del juego (Punch-Out!! R7PE01).
+          // Tres funciones pequenas que el hilo del juego llama en cada cuadro para emitir
+          // ordenes GX. Hacen lo mismo que la version traducida del DOL, pero arman el
+          // paquete una sola vez y lo entregan al motor con GX_HLE_FIFO_WriteBurst.
+          //
+          //   801EFDD0: escribe dos registros CP por el FIFO (opcode 0x08).
+          //   801F44F8: carga registros XF desde memoria (opcode 0x10): 12 u 8 palabras.
+          //   801F266C: guarda dos campos de 2 bits en una palabra de memoria.
+
+          #include "hle_stubs.h"
+          #include "memory.h"
+
+          #include <cstdint>
+
+          // 801EFDD0(registro, valorA, valorB)
+          //   if (registro == 0x19) registro = 0x0A;
+          //   r8 = registro - 9
+          //   FIFO: 0x08, r8|0xA0, (valorA & 0x3FFFFFFF), 0x08, r8|0xB0, valorB
+          extern "C" void POW_801EFDD0(uint32_t registro, uint32_t valorA, uint32_t valorB) {
+              if (registro == 0x19u) registro = 0x0Au;
+              const uint8_t r8 = static_cast<uint8_t>((registro - 9u) & 0xFFu);
+              const uint32_t a = valorA & 0x3FFFFFFFu;
+              uint8_t paquete[12];
+              paquete[0] = 0x08u;
+              paquete[1] = static_cast<uint8_t>(r8 | 0xA0u);
+              paquete[2] = static_cast<uint8_t>(a >> 24);
+              paquete[3] = static_cast<uint8_t>(a >> 16);
+              paquete[4] = static_cast<uint8_t>(a >> 8);
+              paquete[5] = static_cast<uint8_t>(a);
+              paquete[6] = 0x08u;
+              paquete[7] = static_cast<uint8_t>(r8 | 0xB0u);
+              paquete[8] = static_cast<uint8_t>(valorB >> 24);
+              paquete[9] = static_cast<uint8_t>(valorB >> 16);
+              paquete[10] = static_cast<uint8_t>(valorB >> 8);
+              paquete[11] = static_cast<uint8_t>(valorB);
+              GX_HLE_FIFO_WriteBurst(paquete, 12u);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801EFDD0, POW_801EFDD0, (uint32_t registro, uint32_t valorA, uint32_t valorB),
+                                   (registro, valorA, valorB));
+
+          // 801F44F8(datos, registro, tipo)
+          //   direccion XF = registro < 0x40 ? registro*4 : (registro-0x40)*4 + 0x500
+          //   tipo == 0: cabecera con 11 (12 palabras); si no: 7 (8 palabras)
+          //   FIFO: 0x10, cabecera (32 bits), palabras de datos en orden de memoria
+          extern "C" void POW_801F44F8(uint32_t datos, uint32_t registro, uint32_t tipo) {
+              const uint32_t direccion = registro < 0x40u ? registro * 4u : (registro - 0x40u) * 4u + 0x500u;
+              const uint32_t palabras = tipo == 0u ? 12u : 8u;
+              const uint32_t cabecera = ((palabras - 1u) << 16) | (direccion & 0xFFFFu);
+              uint8_t paquete[5 + 48];
+              paquete[0] = 0x10u;
+              paquete[1] = static_cast<uint8_t>(cabecera >> 24);
+              paquete[2] = static_cast<uint8_t>(cabecera >> 16);
+              paquete[3] = static_cast<uint8_t>(cabecera >> 8);
+              paquete[4] = static_cast<uint8_t>(cabecera);
+              for (uint32_t i = 0; i < palabras; ++i) {
+                  const uint32_t w = Memory::Read32(datos + i * 4u);
+                  paquete[5u + i * 4u] = static_cast<uint8_t>(w >> 24);
+                  paquete[6u + i * 4u] = static_cast<uint8_t>(w >> 16);
+                  paquete[7u + i * 4u] = static_cast<uint8_t>(w >> 8);
+                  paquete[8u + i * 4u] = static_cast<uint8_t>(w);
+              }
+              GX_HLE_FIFO_WriteBurst(paquete, 5u + palabras * 4u);
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801F44F8, POW_801F44F8, (uint32_t datos, uint32_t registro, uint32_t tipo),
+                                   (datos, registro, tipo));
+
+          // 801F266C(addr, campoA, campoB)
+          //   w = [addr]; bits 0-1 = campoA & 3; bits 2-3 = campoB & 3; [addr] = w; devuelve addr.
+          extern "C" uint32_t POW_801F266C(uint32_t addr, uint32_t campoA, uint32_t campoB) {
+              const uint32_t w = Memory::Read32(addr);
+              Memory::Write32(addr, (w & ~0xFu) | (campoA & 3u) | ((campoB & 3u) << 2));
+              return addr;
+          }
+          PPC_NATIVE_OVERRIDE(801F266C, POW_801F266C, uint32_t, (uint32_t addr, uint32_t campoA, uint32_t campoB),
+                              (addr, campoA, campoB));
           CPP
 
       - name: Traducir el juego
@@ -571,7 +651,7 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 33-dic rapido-v1");
+                                System.out.println("[apk] 34-dic nativo-v1");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
@@ -837,7 +917,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 33-dic: codigo del juego a -O3 y ARMv8.2");
+                            version.setText("APK 34-dic: tres funciones de dibujo en C++ nativo");
                             caja.addView(version);
           
                             caja.addView(jugar);
@@ -1010,6 +1090,8 @@ jobs:
           shutil.copy("nodtool", libs + "/libnodtool.so")
           
           for so in glob.glob(libs + "/*.so"):
+              if so.endswith("/libmain.so"):
+                  continue  # sin quitar simbolos: el perfil (cpu_sampler) los lee para poner nombres
               subprocess.run([ndk + "/bin/llvm-strip", "--strip-unneeded", so], check=True)
           print("LIBS GENERATED:", os.listdir(libs))
           assert os.path.exists(libs + "/libmain.so")
