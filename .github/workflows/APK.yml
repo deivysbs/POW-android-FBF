@@ -191,12 +191,14 @@ jobs:
       - name: Reparto de nucleos (afinidad)
         run: |
           cat > w/runtime/src/pow_afinidad.cpp <<'CPP'
-          // Reparte los hilos entre los nucleos del telefono (siempre activo).
-          // Nucleo 1 (el mas rapido): hilo del juego.
-          // Nucleo 2 (el otro rapido): FIFO de Aurora y GX worker.
-          // Resto (los 6 lentos): dibujo (Aurora render), Mali, audio y demas.
-          // Asi los dos nucleos rapidos trabajan para el juego y la cola GX, y el
-          // resto del proceso usa los 6 nucleos lentos (mas CPU total = mas calor).
+          // Reparte los hilos entre los nucleos del telefono, solo si la casilla
+          // "nucleos rapidos" esta marcada:
+          //   Nucleo 1 (el mas rapido): hilo del juego.
+          //   Nucleo 2 (el otro rapido): FIFO de Aurora.
+          //   Resto (los 6 lentos): dibujo (Aurora render), Mali, audio y demas.
+          // Si la casilla esta desmarcada no se fija ningun hilo: lo decide Android.
+          // (En 37-dic el reparto fue fijo aunque la casilla estuviera desmarcada y los
+          // fps bajaron: el dibujo y Mali quedaron en los nucleos lentos.)
 
           #ifdef __ANDROID__
 
@@ -285,7 +287,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 37-dic nativo-v4\n");
+              std::fprintf(stderr, " | 38-dic nativo-v5\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               std::vector<std::pair<long, int>> cpus;
@@ -312,10 +314,16 @@ jobs:
               }
 
               std::thread([carpeta, nucleoJuego, nucleoFifo, setJuego, setFifo, setResto] {
+                  // La casilla "nucleos rapidos" manda: si esta marcada se reparten los hilos
+                  // (juego en el rapido 1, FIFO en el rapido 2, el resto en los lentos);
+                  // si esta desmarcada no se toca nada y Android decide.
+                  const bool rapidos = access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) != 0;
                   const int fd = open((carpeta + "/vigilante.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
                   if (fd >= 0) {
-                      const std::string cab = "MEDIDOR\nreparto de nucleos: juego en n" + std::to_string(nucleoJuego) +
-                                              ", FIFO en n" + std::to_string(nucleoFifo) + ", el resto en los demas\n";
+                      const std::string cab =
+                          rapidos ? "MEDIDOR\nreparto de nucleos: juego en n" + std::to_string(nucleoJuego) +
+                                        ", FIFO en n" + std::to_string(nucleoFifo) + ", el resto en los demas\n"
+                                  : "MEDIDOR\nreparto de nucleos: sin reparto (nucleos rapidos=NO; lo decide Android)\n";
                       write(fd, cab.data(), cab.size());
                   }
 
@@ -377,7 +385,9 @@ jobs:
 
                       std::vector<std::pair<unsigned long, std::string>> lista;
                       for (const auto& v : vistos) {
-                          if (PowEsFifo(v.nombre)) {
+                          if (!rapidos) {
+                              // Sin reparto: no se fija ningun hilo a ningun nucleo.
+                          } else if (PowEsFifo(v.nombre)) {
                               PowFijar(v.tid, setFifo);
                           } else if (v.tid == tidJuego && usoJuego > 0) {
                               PowFijar(v.tid, setJuego);
@@ -447,7 +457,23 @@ jobs:
           #include <cmath>
           #include <cstdint>
           #include <cstdio>
+          #include <cstdlib>
           #include <cstring>
+          #include <string>
+
+          // Avisos del codigo nativo: al registro y, ademas, al archivo nativo.txt de la app
+          // (asi no se pierden si el registro es muy largo).
+          static void PowAnotar(const std::string& texto) {
+              std::fprintf(stderr, "%s", texto.c_str());
+              std::fflush(stderr);
+              const char* base = std::getenv("XDG_DATA_HOME");
+              if (base == nullptr || *base == 0) return;
+              const std::string ruta = std::string(base) + "/nativo.txt";
+              if (FILE* f = std::fopen(ruta.c_str(), "a")) {
+                  std::fputs(texto.c_str(), f);
+                  std::fclose(f);
+              }
+          }
 
           // ---- Utilidades de bits (mismo comportamiento que las instrucciones PPC) ----
 
@@ -1011,6 +1037,15 @@ jobs:
           //   srcA/dstA: posicion (con traslado m12..m15); srcB/dstB: direccion (sin traslado)
           extern "C" void POW_801C0BE0(CpuContext* ctx) {
               const int32_t n = static_cast<int32_t>(ctx->gpr[3]);
+              {
+                  static int avisos = 0;
+                  if (avisos < 2) {
+                      ++avisos;
+                      char linea[96];
+                      std::snprintf(linea, sizeof(linea), "[nativo] 801C0BE0 en C++ nativo: n=%d\n", static_cast<int>(n));
+                      PowAnotar(linea);
+                  }
+              }
               const uint32_t matrices = ctx->gpr[4];
               const uint32_t partes = ctx->gpr[5];
               const uint32_t srcA = ctx->gpr[6];
@@ -1091,6 +1126,15 @@ jobs:
           //   luego 801B85E8(destino, destino), 8012371C(1), 801B85EC(destino, destino).
           extern "C" void POW_80132098(CpuContext* ctx) {
               const float t = PowLeerFprPs0(ctx, 1);
+              {
+                  static int avisos = 0;
+                  if (avisos < 2) {
+                      ++avisos;
+                      char linea[96];
+                      std::snprintf(linea, sizeof(linea), "[nativo] 80132098 en C++ nativo: t=%.4f\n", static_cast<double>(t));
+                      PowAnotar(linea);
+                  }
+              }
               const uint32_t destino = ctx->gpr[3];
               const uint32_t A = ctx->gpr[4];
               const uint32_t B = ctx->gpr[5];
@@ -1136,33 +1180,52 @@ jobs:
                       const uint32_t dibujo = vt != 0u ? Memory::Read32(vt + 0x10u) : 0u;
                       const uint32_t gl = Memory::Read32(r13 - 0x3A4Cu);
                       const uint32_t gvt = gl != 0u ? Memory::Read32(gl) : 0u;
-                      std::fprintf(stderr, "[nativo] dibujo obj=%08X hijo=%08X vtbl=%08X dibuja=%08X global=%08X vtbl=%08X m48=%08X m4C=%08X\n",
-                                   obj, hijo, vt, dibujo, gl, gvt, gvt != 0u ? Memory::Read32(gvt + 0x48u) : 0u,
-                                   gvt != 0u ? Memory::Read32(gvt + 0x4Cu) : 0u);
+                      char linea[256];
+                      std::snprintf(linea, sizeof(linea),
+                                    "[nativo] dibujo obj=%08X hijo=%08X vtbl=%08X dibuja=%08X global=%08X vtbl=%08X m48=%08X m4C=%08X\n",
+                                    obj, hijo, vt, dibujo, gl, gvt, gvt != 0u ? Memory::Read32(gvt + 0x48u) : 0u,
+                                    gvt != 0u ? Memory::Read32(gvt + 0x4Cu) : 0u);
+                      std::string volcado = linea;
                       // Campos de los objetos: sirven para ubicar la camara y decidir que
                       // se puede saltar cuando algo queda fuera de la vista.
-                      std::fprintf(stderr, "[nativo] obj:");
-                      for (uint32_t i = 0; i < 16u; ++i) std::fprintf(stderr, " %08X", Memory::Read32(obj + i * 4u));
-                      std::fprintf(stderr, "\n[nativo] hijo:");
+                      char campo[16];
+                      volcado += "[nativo] obj:";
+                      for (uint32_t i = 0; i < 16u; ++i) {
+                          std::snprintf(campo, sizeof(campo), " %08X", Memory::Read32(obj + i * 4u));
+                          volcado += campo;
+                      }
+                      volcado += "\n[nativo] hijo:";
                       if (hijo != 0u) {
-                          for (uint32_t i = 0; i < 16u; ++i) std::fprintf(stderr, " %08X", Memory::Read32(hijo + i * 4u));
+                          for (uint32_t i = 0; i < 16u; ++i) {
+                              std::snprintf(campo, sizeof(campo), " %08X", Memory::Read32(hijo + i * 4u));
+                              volcado += campo;
+                          }
                       }
-                      std::fprintf(stderr, "\n[nativo] global:");
+                      volcado += "\n[nativo] global:";
                       if (gl != 0u) {
-                          for (uint32_t i = 0; i < 24u; ++i) std::fprintf(stderr, " %08X", Memory::Read32(gl + i * 4u));
+                          for (uint32_t i = 0; i < 24u; ++i) {
+                              std::snprintf(campo, sizeof(campo), " %08X", Memory::Read32(gl + i * 4u));
+                              volcado += campo;
+                          }
                       }
-                      std::fprintf(stderr, "\n");
-                      std::fflush(stderr);
+                      volcado += "\n";
+                      PowAnotar(volcado);
                   }
                   uint32_t r27 = l.Virtual(Memory::Read32(obj + 0x1Cu), 0x10u);
                   {
                       static int avisosCam = 0;
                       if (avisosCam < 2) {
                           ++avisosCam;
-                          std::fprintf(stderr, "[nativo] r27=%08X:", r27);
-                          for (uint32_t i = 0; i < 12u; ++i) std::fprintf(stderr, " %08X", Memory::Read32(r27 + i * 4u));
-                          std::fprintf(stderr, "\n");
-                          std::fflush(stderr);
+                          char linea[128];
+                          std::snprintf(linea, sizeof(linea), "[nativo] r27=%08X:", r27);
+                          std::string volcado = linea;
+                          char campo[16];
+                          for (uint32_t i = 0; i < 12u; ++i) {
+                              std::snprintf(campo, sizeof(campo), " %08X", Memory::Read32(r27 + i * 4u));
+                              volcado += campo;
+                          }
+                          volcado += "\n";
+                          PowAnotar(volcado);
                       }
                   }
                   const uint32_t r31 = l.Llamar(0x801BBC1Cu, 1u);
@@ -1386,12 +1449,13 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 37-dic nativo-v4");
+                                System.out.println("[apk] 38-dic nativo-v5");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
                                 // casillas de esta partida, para que nadie tenga que adivinarlo.
-                                System.out.println("[apk] opciones de esta partida: nucleos rapidos=FIJO (juego y FIFO en los 2 rapidos)"
+                                System.out.println("[apk] opciones de esta partida: nucleos rapidos="
+                                        + (new File(base, "sin_nucleos_rapidos").exists() ? "NO (sin reparto)" : "SI (juego y FIFO en los 2 rapidos)")
                                         + " | mix_worker="
                                         + (new File(base, "sin_mix_worker").exists() ? "NO" : "SI")
                                         + " | opengl="
@@ -1651,7 +1715,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 37-dic: vertices en C++ nativo, reparto de nucleos fijo (mas calor)");
+                            version.setText("APK 38-dic: reparto de nucleos segun la casilla; avisos del codigo nativo en nativo.txt");
                             caja.addView(version);
           
                             caja.addView(jugar);
