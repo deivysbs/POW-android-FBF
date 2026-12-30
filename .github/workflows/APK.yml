@@ -126,6 +126,45 @@ jobs:
                    "\n        }"
                    "\n#endif")
           cambiar(ov, raton, toque)
+
+          # El perfil por funciones (cpu_sampler) lee los nombres del ELF de libmain.so.
+          # Antes abria /proc/self/exe, que en Android es el proceso de la app y no la
+          # biblioteca del motor: por eso solo salian los nombres exportados.
+          # Ahora busca libmain.so entre las bibliotecas cargadas (sin --strip-all sus
+          # funciones internas tienen nombre). Muestra las 30 funciones mas calientes.
+          cs = "w/runtime/src/cpu_sampler.cpp"
+          cambiar(cs,
+              'int FindMainBase(dl_phdr_info* info, size_t, void* out) {\n'
+              '    *static_cast<uint64_t*>(out) = info->dlpi_addr; // the first object is the executable\n'
+              '    return 1;\n'
+              '}\n'
+              '\n'
+              'void LoadSymbols() {\n'
+              '    g_symbols.loaded = true;\n'
+              '    const int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);\n'
+              '    if (fd < 0) return;',
+              'struct MainObject { uint64_t base; const char* path; };\n'
+              'int FindMainObject(dl_phdr_info* info, size_t, void* out) {\n'
+              '    if (info->dlpi_name == nullptr) return 0;\n'
+              '    const size_t n = std::strlen(info->dlpi_name);\n'
+              '    if (n >= 11 && std::memcmp(info->dlpi_name + n - 11, "/libmain.so", 11) == 0) {\n'
+              '        auto* obj = static_cast<MainObject*>(out);\n'
+              '        obj->base = info->dlpi_addr;\n'
+              '        obj->path = info->dlpi_name;\n'
+              '        return 1;\n'
+              '    }\n'
+              '    return 0;\n'
+              '}\n'
+              '\n'
+              'void LoadSymbols() {\n'
+              '    g_symbols.loaded = true;\n'
+              '    MainObject obj{0, nullptr};\n'
+              '    dl_iterate_phdr(FindMainObject, &obj);\n'
+              '    if (obj.path == nullptr) return;\n'
+              '    const int fd = open(obj.path, O_RDONLY | O_CLOEXEC);\n'
+              '    if (fd < 0) return;')
+          cambiar(cs, '    dl_iterate_phdr(FindMainBase, &g_symbols.base);', '    g_symbols.base = obj.base;')
+          cambiar(cs, 'for (size_t f = 0; f < functions.size() && f < 12; ++f) {', 'for (size_t f = 0; f < functions.size() && f < 30; ++f) {')
           
           mem = "w/runtime/src/guest_flat_memory.cpp"
           cambiar(mem, 'memfd_create("wiicompiled-guest-ram", MFD_CLOEXEC)', 'static_cast<int>(syscall(__NR_memfd_create, "wiicompiled-guest-ram", 1u))')
@@ -224,7 +263,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 31-dic perfil-v1\n");
+              std::fprintf(stderr, " | 32-dic nombres-v1\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               if (access((carpeta + "/sin_nucleos_rapidos").c_str(), F_OK) == 0) {
@@ -452,7 +491,7 @@ jobs:
             -DMKW_SETUP_VERSION=punchout-android \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="-O3 -g0 -DNDEBUG -fdata-sections -ffunction-sections -march=armv8-a -mtune=cortex-a76 -DPOW_MEDIR=$MEDIR $PGO" \
-            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections -Wl,--strip-all $PGO"
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections $PGO"
 
       - name: Compilar
         run: cmake --build build --target WiiCompiled --parallel "$(nproc)" -- -k 0
@@ -517,7 +556,7 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 31-dic perfil-v1");
+                                System.out.println("[apk] 32-dic nombres-v1");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
@@ -783,7 +822,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 31-dic: perfil por etapas y estado de opciones");
+                            version.setText("APK 32-dic: perfil con nombres de funciones del motor");
                             caja.addView(version);
           
                             caja.addView(jugar);
