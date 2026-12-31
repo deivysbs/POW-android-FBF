@@ -287,7 +287,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 39-dic nativo-v6\n");
+              std::fprintf(stderr, " | 40-dic nativo-v7\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               std::vector<std::pair<long, int>> cpus;
@@ -611,7 +611,7 @@ jobs:
               paquete[11] = static_cast<uint8_t>(valorB);
               GX_HLE_FIFO_WriteBurst(paquete, 12u);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801EFDD0, POW_801EFDD0, (uint32_t registro, uint32_t valorA, uint32_t valorB),
+          PPC_NATIVE_OVERRIDE_VOID(8016E32C, POW_801EFDD0, (uint32_t registro, uint32_t valorA, uint32_t valorB),
                                    (registro, valorA, valorB));
 
           // ---- 801F44F8(datos, registro, tipo) ----
@@ -637,7 +637,7 @@ jobs:
               }
               GX_HLE_FIFO_WriteBurst(paquete, 5u + palabras * 4u);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F44F8, POW_801F44F8, (uint32_t datos, uint32_t registro, uint32_t tipo),
+          PPC_NATIVE_OVERRIDE_VOID(80173234, POW_801F44F8, (uint32_t datos, uint32_t registro, uint32_t tipo),
                                    (datos, registro, tipo));
 
           // ---- 801F266C(addr, campoA, campoB) ----
@@ -647,7 +647,7 @@ jobs:
               Memory::Write32(addr, (w & ~0xFu) | (campoA & 3u) | ((campoB & 3u) << 2));
               return addr;
           }
-          PPC_NATIVE_OVERRIDE(801F266C, POW_801F266C, uint32_t, (uint32_t addr, uint32_t campoA, uint32_t campoB),
+          PPC_NATIVE_OVERRIDE(80170B50, POW_801F266C, uint32_t, (uint32_t addr, uint32_t campoA, uint32_t campoB),
                               (addr, campoA, campoB));
 
           // ---- 801F1190(r3, r4, r5, r6): guarda los registros BP 0x49 y 0x4A ----
@@ -669,7 +669,7 @@ jobs:
           extern "C" void POW_801F1190(CpuContext* ctx) {
               PowGX_801F1190(PowEstadoGX(ctx), ctx->gpr[3], ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F1190, POW_801F1190, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(8016F478, POW_801F1190, (CpuContext* ctx), (ctx));
 
           // ---- 801F1654(ptr, r4): escribe los registros BP 0x4F, 0x50 y 0x51 ----
           //   0x4F: bytes 3 y 0 de ptr; 0x50: bytes 1 y 2 de ptr; 0x51: r4 & 0xFFFFFF
@@ -701,7 +701,7 @@ jobs:
           extern "C" void POW_801F1654(CpuContext* ctx) {
               PowGX_801F1654(PowEstadoGX(ctx), ctx->gpr[3], ctx->gpr[4]);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F1654, POW_801F1654, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(8016F9C8, POW_801F1654, (CpuContext* ctx), (ctx));
 
           // ---- 801F1A00(r3, r4): carga en bloque el estado de scissor/blend ----
           //   Escribe por el FIFO los registros BP 0x49/0x4A/0x4B/0x52 y las copias de
@@ -750,7 +750,7 @@ jobs:
           extern "C" void POW_801F1A00(CpuContext* ctx) {
               PowGX_801F1A00(PowEstadoGX(ctx), ctx->gpr[3], ctx->gpr[4]);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F1A00, POW_801F1A00, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(8016FD74, POW_801F1A00, (CpuContext* ctx), (ctx));
 
           // ---- 801F2A5C(): [0x174], 0x66001000, 0x66001100, [0x174] ----
           static void PowGX_801F2A5C(uint32_t gx) {
@@ -767,7 +767,7 @@ jobs:
           extern "C" void POW_801F2A5C(CpuContext* ctx) {
               PowGX_801F2A5C(PowEstadoGX(ctx));
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F2A5C, POW_801F2A5C, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(80171110, POW_801F2A5C, (CpuContext* ctx), (ctx));
 
           // ---- 801F071C(): [0x22C] ----
           static void PowGX_801F071C(uint32_t gx) {
@@ -779,7 +779,7 @@ jobs:
           extern "C" void POW_801F071C(CpuContext* ctx) {
               PowGX_801F071C(PowEstadoGX(ctx));
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F071C, POW_801F071C, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(8016EB70, POW_801F071C, (CpuContext* ctx), (ctx));
 
           // ---- 801F3F00(r3) / 801F3F2C(r3): registro BP 0x220, bit 3 o bit 4 ----
           static void PowGX_801F3F00(uint32_t gx, uint32_t r3) {
@@ -794,7 +794,7 @@ jobs:
           extern "C" void POW_801F3F00(CpuContext* ctx) {
               PowGX_801F3F00(PowEstadoGX(ctx), ctx->gpr[3]);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F3F00, POW_801F3F00, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(801727CC, POW_801F3F00, (CpuContext* ctx), (ctx));
 
           static void PowGX_801F3F2C(uint32_t gx, uint32_t r3) {
               uint32_t w = Memory::Read32(gx + 0x220u);
@@ -808,7 +808,7 @@ jobs:
           extern "C" void POW_801F3F2C(CpuContext* ctx) {
               PowGX_801F3F2C(PowEstadoGX(ctx), ctx->gpr[3]);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F3F2C, POW_801F3F2C, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(801727F8, POW_801F3F2C, (CpuContext* ctx), (ctx));
 
           // ---- 801F3F58(r3, r4, r5): registro BP 0x228 ----
           //   bits 0..4 = r3[0] | (r4[0..2] << 1) | (r5[0] << 4)
@@ -824,7 +824,7 @@ jobs:
           extern "C" void POW_801F3F58(CpuContext* ctx) {
               PowGX_801F3F58(PowEstadoGX(ctx), ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F3F58, POW_801F3F58, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(80172824, POW_801F3F58, (CpuContext* ctx), (ctx));
 
           // ---- 801BBC1C(valor) / 801BBC68(valor): valor GX con cache en r13 ----
           //   Si el valor no es el guardado, llama a 801F3F00 / 801F3F2C y lo guarda.
@@ -951,7 +951,7 @@ jobs:
               Memory::Write32(ctx->gpr[7], y);
               Memory::Write32(ctx->gpr[8], z);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F2254, POW_801F2254, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(80170738, POW_801F2254, (CpuContext* ctx), (ctx));
 
           // ---- 801F11F4(tipo, ancho, alto, modo): reduce r3/r4 y fija BP 0x24C y 0x248 ----
           extern "C" void POW_801F11F4(CpuContext* ctx) {
@@ -980,7 +980,7 @@ jobs:
               w = (w & ~0x270u) | ((modo & 1u) << 9) | ((r31 & 7u) << 4);
               Memory::Write32(gx + 0x24Cu, w);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801F11F4, POW_801F11F4, (CpuContext* ctx), (ctx));
+          PPC_NATIVE_OVERRIDE_VOID(8016F4DC, POW_801F11F4, (CpuContext* ctx), (ctx));
 
           // ---- Llamada a una funcion traducida del juego desde codigo nativo ----
           // Guarda los registros que el llamador necesita, pone los argumentos en r3..r6
@@ -1302,9 +1302,12 @@ jobs:
           # PunchOut en w/runtime/include/guest_abi/guest_versions.inc. Una direccion
           # sin fila se toma como "ausente": el traductor deja la funcion traducida y
           # el runtime registra la nativa en 0xF0xxxxxx, asi que la nativa nunca se
-          # llama. Este paso agrega una fila (misma direccion, +0x0) por cada funcion
-          # de pow_nativo.cpp que no la tenga. Asi las 23 piezas nativas (dibujo del
-          # personaje, estado GX, vertices, mezcla) pasan a ejecutarse de verdad.
+          # llama. Ademas la direccion de PPC_NATIVE_OVERRIDE es la direccion PAL
+          # (la de las filas), no la direccion guest de PunchOut.
+          # - Si la direccion ya tiene fila PunchOut (funciones GX conocidas, 13 de
+          #   23), no se toca nada: la fila ya la lleva a su direccion guest.
+          # - Si no la tiene, se agrega una fila (misma direccion, +0x0).
+          # Si una direccion cae a media fila, el paso se detiene (seria otra funcion).
           python3 - <<'PY'
           import re
 
@@ -1330,8 +1333,8 @@ jobs:
           for a in direcciones:
               cubre = [r for r in rangos if r[0] <= a <= r[1]]
               if cubre:
-                  assert len(cubre) == 1 and cubre[0][0] == a == cubre[0][1] and "+0x0)" in cubre[0][2], \
-                      f"la direccion {a:08X} ya esta cubierta por otra fila PunchOut: {cubre[0][2].strip()}"
+                  assert len(cubre) == 1 and cubre[0][0] == a, \
+                      f"la direccion {a:08X} cae dentro de otra fila PunchOut: {cubre[0][2].strip()}"
                   continue
               nuevas.append((a, a, "MKW_REGION_RANGE(PunchOut, %08X, %08X, +0x0) // nativo POW (misma direccion)\n" % (a, a)))
           rangos.extend(nuevas)
@@ -1495,7 +1498,7 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 39-dic nativo-v6");
+                                System.out.println("[apk] 40-dic nativo-v7");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
@@ -1761,7 +1764,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 39-dic: las 23 piezas nativas del dibujo ya se ejecutan (faltaba la fila de direccion); reparto segun la casilla");
+                            version.setText("APK 40-dic: direcciones PAL corregidas (0x8016E32C..) y filas PunchOut de las 23 piezas nativas; reparto segun la casilla");
                             caja.addView(version);
           
                             caja.addView(jugar);
