@@ -287,7 +287,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 42-dic nativo-v9\n");
+              std::fprintf(stderr, " | 43-dic nativo-v10\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               std::vector<std::pair<long, int>> cpus;
@@ -449,6 +449,7 @@ jobs:
           //   801F11F4: fija el modo de mezcla (BP 0x24C) y el tamano (BP 0x248).
           //   801BDCA8: dibujo del personaje (prepara el estado GX y llama al objeto).
           //   801C0BE0: calculo de vertices (rota y mezcla vertices y direcciones por hueso).
+          //   801C108C: calculo de vertices (suma dos fuentes, rota y mezcla por hueso).
           //   80132098: mezcla de dos vectores de 4 flotantes (camara/movimiento).
 
           #include "hle_stubs.h"
@@ -1123,6 +1124,91 @@ jobs:
           }
           // v9: 801C0BE0 vuelve al codigo traducido (vertices).
 
+          // ---- 801C108C(n, matrices, partes, srcA, dstA, srcE, srcB, dstB): vertices ----
+          // Version sin llamadas de 801C0BE0 (la mas pesada del perfil en la pelea).
+          // Por cada parte (0x18 bytes): pone a cero el vertice de dstA y el de dstB, y suma
+          // (con peso) cada vertice girado por la matriz de su hueso.
+          //   parte: pesos float[4] en +0, indices de hueso (bytes) en +0x10, cuenta en +0x14
+          //   matriz: 64 bytes (m0..m15); vertice: 12 bytes (x, y, z)
+          //   srcA: vertice a transformar (se le suma srcE antes de rotar); dstA: posicion
+          //   srcB/dstB: direccion (solo la parte 3x3 de la matriz, sin traslado)
+          extern "C" void POW_801C108C(CpuContext* ctx) {
+              const int32_t n = static_cast<int32_t>(ctx->gpr[3]);
+              const uint32_t matrices = ctx->gpr[4];
+              const uint32_t partes = ctx->gpr[5];
+              const uint32_t srcA = ctx->gpr[6];
+              const uint32_t dstA = ctx->gpr[7];
+              const uint32_t srcE = ctx->gpr[8];
+              const uint32_t srcB = ctx->gpr[9];
+              const uint32_t dstB = ctx->gpr[10];
+              for (int32_t k = 0; k < n; ++k) {
+                  const uint32_t parte = partes + static_cast<uint32_t>(k) * 0x18u;
+                  const uint32_t pa = srcA + static_cast<uint32_t>(k) * 0xCu;
+                  const uint32_t pe = srcE + static_cast<uint32_t>(k) * 0xCu;
+                  const uint32_t qa = dstA + static_cast<uint32_t>(k) * 0xCu;
+                  const uint32_t pb = srcB + static_cast<uint32_t>(k) * 0xCu;
+                  const uint32_t qb = dstB + static_cast<uint32_t>(k) * 0xCu;
+                  const PowPar cero{0.0f, 0.0f};
+                  PowParEscribir(qa, cero);
+                  PowSoloEscribir(qa + 8u, cero);
+                  PowParEscribir(qb, cero);
+                  PowSoloEscribir(qb + 8u, cero);
+
+                  const uint32_t cuenta = Memory::Read8(parte + 0x14u);
+                  for (uint32_t i = 0; i < cuenta; ++i) {
+                      const PowPar peso{PowLeerFloat(parte + i * 4u), 1.0f};
+                      const uint32_t indice = Memory::Read8(parte + 0x10u + i);
+                      const uint32_t m = matrices + indice * 64u;
+                      const PowPar c0 = PowParLeer(m);          // m0, m1
+                      const PowPar c1 = PowParLeer(m + 8u);     // m2, m3
+                      const PowPar c2 = PowParLeer(m + 16u);    // m4, m5
+                      const PowPar c3 = PowParLeer(m + 24u);    // m6, m7
+                      const PowPar c4 = PowParLeer(m + 32u);    // m8, m9
+                      const PowPar c5 = PowParLeer(m + 40u);    // m10, m11
+                      const PowPar c6 = PowParLeer(m + 48u);    // m12, m13
+                      const PowPar c7 = PowParLeer(m + 56u);    // m14, m15
+
+                      // Posicion: (srcA + srcE) con la matriz completa, acumulada en dstA.
+                      {
+                          const PowPar v = PowParSuma(PowParLeer(pa), PowParLeer(pe));
+                          const PowPar z = PowParSuma(PowSoloLeer(pa + 8u), PowSoloLeer(pe + 8u));
+                          PowPar t10 = PowParPorEscalar(c0, v, false);
+                          PowPar t11 = PowParPorEscalar(c1, v, false);
+                          t10 = PowParMaddS1(c2, v, t10);
+                          t11 = PowParMaddS1(c3, v, t11);
+                          t10 = PowParMaddS0(c4, z, t10);
+                          t11 = PowParMaddS0(c5, z, t11);
+                          t10 = PowParSuma(c6, t10);
+                          t11 = PowParSuma(c7, t11);
+                          const PowPar d = PowParLeer(qa);
+                          const PowPar dz = PowSoloLeer(qa + 8u);
+                          t10 = PowParMaddS0(t10, peso, d);
+                          t11 = PowParMaddS0(t11, peso, dz);
+                          PowParEscribir(qa, t10);
+                          PowSoloEscribir(qa + 8u, t11);
+                      }
+                      // Direccion: srcB con la parte 3x3 (sin traslado), acumulada en dstB.
+                      {
+                          const PowPar v = PowParLeer(pb);
+                          const PowPar z = PowSoloLeer(pb + 8u);
+                          PowPar t10 = PowParPorEscalar(c0, v, false);
+                          PowPar t11 = PowParPorEscalar(c1, v, false);
+                          t10 = PowParMaddS1(c2, v, t10);
+                          t11 = PowParMaddS1(c3, v, t11);
+                          t10 = PowParMaddS0(c4, z, t10);
+                          t11 = PowParMaddS0(c5, z, t11);
+                          const PowPar d = PowParLeer(qb);
+                          const PowPar dz = PowSoloLeer(qb + 8u);
+                          t10 = PowParMaddS0(t10, peso, d);
+                          t11 = PowParMaddS0(t11, peso, dz);
+                          PowParEscribir(qb, t10);
+                          PowSoloEscribir(qb + 8u, t11);
+                      }
+                  }
+              }
+          }
+          PPC_NATIVE_OVERRIDE_VOID(801C108C, POW_801C108C, (CpuContext* ctx), (ctx));
+
           // ---- 80132098(destino, A, B): mezcla de dos vectores de 4 flotantes ----
           //   r = 801B85E8(A, B)  (resultado en f1)
           //   r > 0: destino = A + t*(B - A)      (t = f1 al entrar)
@@ -1497,7 +1583,7 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 42-dic nativo-v9");
+                                System.out.println("[apk] 43-dic nativo-v10");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
