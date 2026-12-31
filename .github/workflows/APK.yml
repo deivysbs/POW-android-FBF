@@ -287,7 +287,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 38-dic nativo-v5\n");
+              std::fprintf(stderr, " | 39-dic nativo-v6\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               std::vector<std::pair<long, int>> cpus;
@@ -1296,6 +1296,52 @@ jobs:
           PPC_NATIVE_OVERRIDE_VOID(801BDCA8, POW_801BDCA8, (CpuContext* ctx), (ctx));
           CPP
 
+      - name: Activar las piezas nativas (direcciones de Punch-Out)
+        run: |
+          # El runtime y el traductor solo aceptan las direcciones que tienen una fila
+          # PunchOut en w/runtime/include/guest_abi/guest_versions.inc. Una direccion
+          # sin fila se toma como "ausente": el traductor deja la funcion traducida y
+          # el runtime registra la nativa en 0xF0xxxxxx, asi que la nativa nunca se
+          # llama. Este paso agrega una fila (misma direccion, +0x0) por cada funcion
+          # de pow_nativo.cpp que no la tenga. Asi las 23 piezas nativas (dibujo del
+          # personaje, estado GX, vertices, mezcla) pasan a ejecutarse de verdad.
+          python3 - <<'PY'
+          import re
+
+          nat = open("w/runtime/src/pow_nativo.cpp").read()
+          direcciones = sorted({int(a, 16) for a in re.findall(
+              r"PPC_NATIVE_OVERRIDE(?:_VOID)?\s*\(\s*([0-9A-Fa-f]{8})\s*,", nat)})
+          assert direcciones, "no hay PPC_NATIVE_OVERRIDE en pow_nativo.cpp"
+          assert all(0x80000000 <= a <= 0x80FFFFFF for a in direcciones)
+
+          ruta = "w/runtime/include/guest_abi/guest_versions.inc"
+          lineas = open(ruta).read().splitlines(True)
+          fila = re.compile(r"^MKW_REGION_RANGE\(PunchOut, ([0-9A-Fa-f]{8}), ([0-9A-Fa-f]{8}), ([+-])0x([0-9A-Fa-f]+)\)")
+          bloque = [i for i, l in enumerate(lineas) if l.startswith("MKW_REGION_RANGE(PunchOut, ")]
+          assert bloque, "no encontre las filas PunchOut en guest_versions.inc"
+          primero, ultimo = bloque[0], bloque[-1]
+          assert ultimo - primero + 1 == len(bloque), "las filas PunchOut no estan juntas"
+          rangos = []
+          for l in lineas[primero:ultimo + 1]:
+              m = fila.match(l)
+              assert m, f"fila PunchOut rara: {l}"
+              rangos.append((int(m.group(1), 16), int(m.group(2), 16), l))
+          nuevas = []
+          for a in direcciones:
+              cubre = [r for r in rangos if r[0] <= a <= r[1]]
+              if cubre:
+                  assert len(cubre) == 1 and cubre[0][0] == a == cubre[0][1] and "+0x0)" in cubre[0][2], \
+                      f"la direccion {a:08X} ya esta cubierta por otra fila PunchOut: {cubre[0][2].strip()}"
+                  continue
+              nuevas.append((a, a, "MKW_REGION_RANGE(PunchOut, %08X, %08X, +0x0) // nativo POW (misma direccion)\n" % (a, a)))
+          rangos.extend(nuevas)
+          rangos.sort(key=lambda r: r[0])
+          lineas[primero:ultimo + 1] = [r[2] for r in rangos]
+          open(ruta, "w").writelines(lineas)
+          print(f"[apk] filas PunchOut agregadas para {len(nuevas)} funcion(es) nativa(s): " +
+                " ".join(f"{r[0]:08X}" for r in nuevas))
+          PY
+
       - name: Traducir el juego
         working-directory: w
         run: |
@@ -1449,7 +1495,7 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 38-dic nativo-v5");
+                                System.out.println("[apk] 39-dic nativo-v6");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
@@ -1715,7 +1761,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 38-dic: reparto de nucleos segun la casilla; avisos del codigo nativo en nativo.txt");
+                            version.setText("APK 39-dic: las 23 piezas nativas del dibujo ya se ejecutan (faltaba la fila de direccion); reparto segun la casilla");
                             caja.addView(version);
           
                             caja.addView(jugar);
