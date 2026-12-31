@@ -287,7 +287,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 40-dic nativo-v7\n");
+              std::fprintf(stderr, " | 41-dic nativo-v8\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               std::vector<std::pair<long, int>> cpus;
@@ -588,6 +588,53 @@ jobs:
               return Memory::Read32(ctx->gpr[2] - 0x5B98u);
           }
 
+          // ---- Llamada a una funcion del juego (traducida o nativa/HLE) desde codigo nativo ----
+          // Guarda los registros que el llamador necesita, pone los argumentos en r3..r6
+          // y llama. Al salir del bloque se restauran los registros y el puntero de pila.
+          struct PowLlamadora {
+              CpuContext* ctx;
+              uint32_t gpr[13];
+              PPC_FPR fpr[14];
+              uint32_t lr;
+
+              explicit PowLlamadora(CpuContext* c) : ctx(c) {
+                  std::memcpy(gpr, ctx->gpr, sizeof gpr);
+                  std::memcpy(fpr, ctx->fpr, sizeof fpr);
+                  lr = ctx->lr;
+                  ctx->gpr[1] = gpr[1] - 0x40u; // marco de pila como el de la funcion original
+              }
+              ~PowLlamadora() {
+                  std::memcpy(ctx->gpr, gpr, sizeof gpr);
+                  std::memcpy(ctx->fpr, fpr, sizeof fpr);
+                  ctx->lr = lr;
+              }
+              PowLlamadora(const PowLlamadora&) = delete;
+              PowLlamadora& operator=(const PowLlamadora&) = delete;
+
+              uint32_t Llamar(uint32_t destino, uint32_t a3 = 0, uint32_t a4 = 0, uint32_t a5 = 0, uint32_t a6 = 0) {
+                  ctx->gpr[3] = a3;
+                  ctx->gpr[4] = a4;
+                  ctx->gpr[5] = a5;
+                  ctx->gpr[6] = a6;
+                  InvokeIndirectCpu(destino, ctx);
+                  return ctx->gpr[3];
+              }
+
+              // Llamada virtual: r12 = [objeto] -> funcion en [r12 + desplazamiento].
+              uint32_t Virtual(uint32_t objeto, uint32_t desplazamiento) {
+                  const uint32_t vt = Memory::Read32(objeto);
+                  return Llamar(Memory::Read32(vt + desplazamiento), objeto);
+              }
+
+              // Llamada que devuelve el resultado en f1 (ps0), como 801B85E8.
+              float LlamarF(uint32_t destino, uint32_t a3 = 0, uint32_t a4 = 0) {
+                  ctx->gpr[3] = a3;
+                  ctx->gpr[4] = a4;
+                  InvokeIndirectCpu(destino, ctx);
+                  return PowLeerFprPs0(ctx, 1);
+              }
+          };
+
           // ---- 801EFDD0(registro, valorA, valorB) ----
           //   if (registro == 0x19) registro = 0x0A;
           //   r8 = registro - 9
@@ -717,7 +764,7 @@ jobs:
               bool cambio = false;
               if (Memory::Read8(gx + 0x250u) != 0u && (r6 & 7u) != 3u) {
                   cambio = true;
-                  r6 = PowRlwimi(r6, 3u, 0, 0, 29);
+                  r6 = PowRlwimi(r6, 3u, 0, 29, 31);
               }
               if (r4 != 0u || (r6 & 7u) == 3u) {
                   if (PowRlwinm(r6, 26, 31, 31) == 1u) {
@@ -834,7 +881,7 @@ jobs:
               const uint32_t anterior = Memory::Read8(r13 - 0x3B0Eu);
               const uint32_t valor = ctx->gpr[3];
               if (valor != anterior) {
-                  PowGX_801F3F00(PowEstadoGX(ctx), valor & 0xFFu);
+                  PowLlamadora(ctx).Llamar(0x801F3F00u, valor & 0xFFu);
                   Memory::Write8(r13 - 0x3B0Eu, valor & 0xFFu);
               }
               ctx->gpr[3] = anterior;
@@ -846,7 +893,7 @@ jobs:
               const uint32_t anterior = Memory::Read8(r13 - 0x3B0Du);
               const uint32_t valor = ctx->gpr[3];
               if (valor != anterior) {
-                  PowGX_801F3F2C(PowEstadoGX(ctx), valor & 0xFFu);
+                  PowLlamadora(ctx).Llamar(0x801F3F2Cu, valor & 0xFFu);
                   Memory::Write8(r13 - 0x3B0Du, valor & 0xFFu);
               }
               ctx->gpr[3] = anterior;
@@ -862,7 +909,7 @@ jobs:
               const uint32_t c = ctx->gpr[5];
               if (Memory::Read8(r13 - 0x3B0Bu) != a || Memory::Read32(r13 - 0x3B08u) != b ||
                   Memory::Read8(r13 - 0x3B00u) != c) {
-                  PowGX_801F3F58(PowEstadoGX(ctx), a & 0xFFu, b, c & 0xFFu);
+                  PowLlamadora(ctx).Llamar(0x801F3F58u, a & 0xFFu, b, c & 0xFFu);
                   Memory::Write8(r13 - 0x3B0Bu, a & 0xFFu);
                   Memory::Write32(r13 - 0x3B08u, b);
                   Memory::Write8(r13 - 0x3B00u, c & 0xFFu);
@@ -888,7 +935,7 @@ jobs:
               Memory::Write8(r13 - 0x3B0Bu, a);
               Memory::Write32(r13 - 0x3B08u, b);
               Memory::Write8(r13 - 0x3B00u, c);
-              PowGX_801F3F58(PowEstadoGX(ctx), a, b, c);
+              PowLlamadora(ctx).Llamar(0x801F3F58u, a, b, c);
           }
           PPC_NATIVE_OVERRIDE_VOID(801BBD9C, POW_801BBD9C, (CpuContext* ctx), (ctx));
 
@@ -960,7 +1007,7 @@ jobs:
               const uint32_t ancho = ctx->gpr[4];
               const uint32_t alto = ctx->gpr[5];
               const uint32_t modo = ctx->gpr[6];
-              uint32_t r31 = (tipo == 0x13u) ? 0xBu : (alto & 0xFu);
+              uint32_t r31 = (alto == 0x13u) ? 0xBu : (alto & 0xFu);
 
               Memory::Write8(gx + 0x250u, 0);
               const uint32_t v = ((alto <= 3u) || alto == 0x26u) ? 3u : 2u;
@@ -982,53 +1029,6 @@ jobs:
           }
           PPC_NATIVE_OVERRIDE_VOID(8016F4DC, POW_801F11F4, (CpuContext* ctx), (ctx));
 
-          // ---- Llamada a una funcion traducida del juego desde codigo nativo ----
-          // Guarda los registros que el llamador necesita, pone los argumentos en r3..r6
-          // y llama. Al salir del bloque se restauran los registros y el puntero de pila.
-          struct PowLlamadora {
-              CpuContext* ctx;
-              uint32_t gpr[13];
-              PPC_FPR fpr[14];
-              uint32_t lr;
-
-              explicit PowLlamadora(CpuContext* c) : ctx(c) {
-                  std::memcpy(gpr, ctx->gpr, sizeof gpr);
-                  std::memcpy(fpr, ctx->fpr, sizeof fpr);
-                  lr = ctx->lr;
-                  ctx->gpr[1] = gpr[1] - 0x40u; // marco de pila como el de la funcion original
-              }
-              ~PowLlamadora() {
-                  std::memcpy(ctx->gpr, gpr, sizeof gpr);
-                  std::memcpy(ctx->fpr, fpr, sizeof fpr);
-                  ctx->lr = lr;
-              }
-              PowLlamadora(const PowLlamadora&) = delete;
-              PowLlamadora& operator=(const PowLlamadora&) = delete;
-
-              uint32_t Llamar(uint32_t destino, uint32_t a3 = 0, uint32_t a4 = 0, uint32_t a5 = 0, uint32_t a6 = 0) {
-                  ctx->gpr[3] = a3;
-                  ctx->gpr[4] = a4;
-                  ctx->gpr[5] = a5;
-                  ctx->gpr[6] = a6;
-                  InvokeIndirectCpu(destino, ctx);
-                  return ctx->gpr[3];
-              }
-
-              // Llamada virtual: r12 = [objeto] -> funcion en [r12 + desplazamiento].
-              uint32_t Virtual(uint32_t objeto, uint32_t desplazamiento) {
-                  const uint32_t vt = Memory::Read32(objeto);
-                  return Llamar(Memory::Read32(vt + desplazamiento), objeto);
-              }
-
-              // Llamada que devuelve el resultado en f1 (ps0), como 801B85E8.
-              float LlamarF(uint32_t destino, uint32_t a3 = 0, uint32_t a4 = 0) {
-                  ctx->gpr[3] = a3;
-                  ctx->gpr[4] = a4;
-                  InvokeIndirectCpu(destino, ctx);
-                  return PowLeerFprPs0(ctx, 1);
-              }
-          };
-
           // ---- 801C0BE0(n, matrices, partes, srcA, dstA, srcB, dstB): vertices ----
           // Por cada parte (0x18 bytes): pone a cero el vertice de dstA y el de dstB, y
           // suma (con peso) cada vertice girado por la matriz de su hueso.
@@ -1037,15 +1037,8 @@ jobs:
           //   srcA/dstA: posicion (con traslado m12..m15); srcB/dstB: direccion (sin traslado)
           extern "C" void POW_801C0BE0(CpuContext* ctx) {
               const int32_t n = static_cast<int32_t>(ctx->gpr[3]);
-              {
-                  static int avisos = 0;
-                  if (avisos < 2) {
-                      ++avisos;
-                      char linea[96];
-                      std::snprintf(linea, sizeof(linea), "[nativo] 801C0BE0 en C++ nativo: n=%d\n", static_cast<int>(n));
-                      PowAnotar(linea);
-                  }
-              }
+              static int avisos = 0;
+              const bool avisar = avisos < 8;
               const uint32_t matrices = ctx->gpr[4];
               const uint32_t partes = ctx->gpr[5];
               const uint32_t srcA = ctx->gpr[6];
@@ -1115,6 +1108,17 @@ jobs:
                           PowSoloEscribir(qb + 8u, t11);
                       }
                   }
+                  if (avisar && k == 0) {
+                      ++avisos;
+                      char linea[176];
+                      std::snprintf(linea, sizeof(linea),
+                                    "[nativo] 801C0BE0 n=%d partes=%08X srcA=%08X dstA=%08X srcB=%08X dstB=%08X "
+                                    "v0=(%.4g %.4g %.4g)\n",
+                                    static_cast<int>(n), partes, srcA, dstA, srcB, dstB,
+                                    static_cast<double>(PowLeerFloat(dstA)), static_cast<double>(PowLeerFloat(dstA + 4u)),
+                                    static_cast<double>(PowLeerFloat(dstA + 8u)));
+                      PowAnotar(linea);
+                  }
               }
           }
           PPC_NATIVE_OVERRIDE_VOID(801C0BE0, POW_801C0BE0, (CpuContext* ctx), (ctx));
@@ -1126,15 +1130,6 @@ jobs:
           //   luego 801B85E8(destino, destino), 8012371C(1), 801B85EC(destino, destino).
           extern "C" void POW_80132098(CpuContext* ctx) {
               const float t = PowLeerFprPs0(ctx, 1);
-              {
-                  static int avisos = 0;
-                  if (avisos < 2) {
-                      ++avisos;
-                      char linea[96];
-                      std::snprintf(linea, sizeof(linea), "[nativo] 80132098 en C++ nativo: t=%.4f\n", static_cast<double>(t));
-                      PowAnotar(linea);
-                  }
-              }
               const uint32_t destino = ctx->gpr[3];
               const uint32_t A = ctx->gpr[4];
               const uint32_t B = ctx->gpr[5];
@@ -1145,6 +1140,20 @@ jobs:
               for (int i = 0; i < 4; ++i) {
                   a[i] = PowLeerFloat(A + static_cast<uint32_t>(i) * 4u);
                   b[i] = PowLeerFloat(B + static_cast<uint32_t>(i) * 4u);
+              }
+              {
+                  static int avisos = 0;
+                  if (avisos < 4) {
+                      ++avisos;
+                      char linea[192];
+                      std::snprintf(linea, sizeof(linea),
+                                    "[nativo] 80132098 t=%.4g r=%.4g A=(%.4g %.4g %.4g %.4g) B=(%.4g %.4g %.4g %.4g) dst=%08X\n",
+                                    static_cast<double>(t), static_cast<double>(r), static_cast<double>(a[0]),
+                                    static_cast<double>(a[1]), static_cast<double>(a[2]), static_cast<double>(a[3]),
+                                    static_cast<double>(b[0]), static_cast<double>(b[1]), static_cast<double>(b[2]),
+                                    static_cast<double>(b[3]), destino);
+                      PowAnotar(linea);
+                  }
               }
               if (r > 0.0f) {
                   for (int i = 0; i < 4; ++i) {
@@ -1244,8 +1253,10 @@ jobs:
                   Memory::Write32(marco + 8u, r28);
                   const uint32_t r26 = l.Llamar(0x80150980u, tabla, marco + 8u);
 
-                  const uint32_t gx = PowEstadoGX(ctx);
-                  PowGX_801F1190(gx, r25, r24, r23 & 0xFFFFu, r22 & 0xFFFFu);
+                  // Las llamadas GX van por la direccion guest (como el codigo traducido):
+                  // el runtime las atiende con sus nativas HLE (SetTexCopySrc/Dst, CopyTex,
+                  // InvalidateTexAll, PixModeSync), que mantienen su propio estado de copias.
+                  l.Llamar(0x801F1190u, r25, r24, r23 & 0xFFFFu, r22 & 0xFFFFu);
 
                   if (Memory::Read8(r27 + 0x21u) != 0u) {
                       r23 >>= 1;
@@ -1254,7 +1265,7 @@ jobs:
                   static const uint32_t kModo[8] = {4u, 5u, 4u, 6u, 4u, 0x27u, 4u, 3u};
                   const uint32_t indice = Memory::Read32(r26 + 0x10u);
                   const uint32_t modo = indice <= 7u ? kModo[indice] : 4u;
-                  l.Llamar(0x801F11F4u, r23 & 0xFFFFu, r22 & 0xFFFFu, modo);
+                  l.Llamar(0x801F11F4u, r23 & 0xFFFFu, r22 & 0xFFFFu, modo, Memory::Read8(r27 + 0x21u));
 
                   // Segunda llamada virtual al objeto: color de entorno (4 bytes).
                   const uint32_t color = l.Virtual(Memory::Read32(obj + 0x1Cu), 0x10u);
@@ -1264,27 +1275,15 @@ jobs:
                       Memory::Write8(r13 - 0x3A3Cu + i, b);
                       Memory::Write8(marco + 0x10u + i, b);
                   }
-                  PowGX_801F1654(gx, marco + 0x10u, 0xFFFFu);
-                  PowGX_801F1A00(gx, Memory::Read32(r26 + 0x14u), r27b);
+                  l.Llamar(0x801F1654u, marco + 0x10u, 0xFFFFu);
+                  l.Llamar(0x801F1A00u, Memory::Read32(r26 + 0x14u), r27b);
 
                   for (uint32_t i = 0; i < 4u; ++i) {
                       Memory::Write8(marco + 0xCu + i, Memory::Read8(r13 - 0x3A40u + i));
                   }
-                  PowGX_801F1654(gx, marco + 0xCu, 0xFFFFu);
-
-                  // 801F2A5C + 801F071C seguidos: un solo envio al FIFO.
-                  {
-                      uint8_t paquete[25];
-                      uint8_t* q = paquete;
-                      q = PowBP(q, Memory::Read32(gx + 0x174u));
-                      q = PowBP(q, 0x66001000u);
-                      q = PowBP(q, 0x66001100u);
-                      q = PowBP(q, Memory::Read32(gx + 0x174u));
-                      q = PowBP(q, Memory::Read32(gx + 0x22Cu));
-                      (void)q;
-                      GX_HLE_FIFO_WriteBurst(paquete, 25u);
-                      Memory::Write16(gx + 2u, 0);
-                  }
+                  l.Llamar(0x801F1654u, marco + 0xCu, 0xFFFFu);
+                  l.Llamar(0x801F2A5Cu);
+                  l.Llamar(0x801F071Cu);
 
                   l.Llamar(0x801BBC1Cu, r31);
                   l.Llamar(0x801BBC68u, r30);
@@ -1498,7 +1497,7 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 40-dic nativo-v7");
+                                System.out.println("[apk] 41-dic nativo-v8");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
@@ -1764,7 +1763,7 @@ jobs:
                             caja.addView(rotulo);
                             caja.addView(grupo);
                             TextView version = new TextView(this);
-                            version.setText("APK 40-dic: direcciones PAL corregidas (0x8016E32C..) y filas PunchOut de las 23 piezas nativas; reparto segun la casilla");
+                            version.setText("APK 41-dic: llamadas GX internas por las nativas del motor (copias EFB como en 38-dic), 3 fallos corregidos y avisos de vertices/vectores");
                             caja.addView(version);
           
                             caja.addView(jugar);
