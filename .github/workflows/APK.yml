@@ -287,7 +287,7 @@ jobs:
           #else
               std::fprintf(stderr, "[apk] modo de compilacion: final");
           #endif
-              std::fprintf(stderr, " | 41-dic nativo-v8\n");
+              std::fprintf(stderr, " | 42-dic nativo-v9\n");
               const char* base = std::getenv("XDG_DATA_HOME");
               const std::string carpeta = base ? base : ".";
               std::vector<std::pair<long, int>> cpus;
@@ -748,7 +748,7 @@ jobs:
           extern "C" void POW_801F1654(CpuContext* ctx) {
               PowGX_801F1654(PowEstadoGX(ctx), ctx->gpr[3], ctx->gpr[4]);
           }
-          PPC_NATIVE_OVERRIDE_VOID(8016F9C8, POW_801F1654, (CpuContext* ctx), (ctx));
+          // v9: 801F1654 vuelve al codigo traducido (GXSetCopyClear por el FIFO).
 
           // ---- 801F1A00(r3, r4): carga en bloque el estado de scissor/blend ----
           //   Escribe por el FIFO los registros BP 0x49/0x4A/0x4B/0x52 y las copias de
@@ -998,7 +998,7 @@ jobs:
               Memory::Write32(ctx->gpr[7], y);
               Memory::Write32(ctx->gpr[8], z);
           }
-          PPC_NATIVE_OVERRIDE_VOID(80170738, POW_801F2254, (CpuContext* ctx), (ctx));
+          // v9: 801F2254 vuelve al codigo traducido (__GetImageTileCount).
 
           // ---- 801F11F4(tipo, ancho, alto, modo): reduce r3/r4 y fija BP 0x24C y 0x248 ----
           extern "C" void POW_801F11F4(CpuContext* ctx) {
@@ -1121,7 +1121,7 @@ jobs:
                   }
               }
           }
-          PPC_NATIVE_OVERRIDE_VOID(801C0BE0, POW_801C0BE0, (CpuContext* ctx), (ctx));
+          // v9: 801C0BE0 vuelve al codigo traducido (vertices).
 
           // ---- 80132098(destino, A, B): mezcla de dos vectores de 4 flotantes ----
           //   r = 801B85E8(A, B)  (resultado en f1)
@@ -1168,7 +1168,7 @@ jobs:
               l.Llamar(0x8012371Cu, 1u);
               ctx->gpr[3] = l.Llamar(0x801B85ECu, destino, destino);
           }
-          PPC_NATIVE_OVERRIDE_VOID(80132098, POW_80132098, (CpuContext* ctx), (ctx));
+          // v9: 80132098 vuelve al codigo traducido (mezcla de vectores).
 
           // ---- 801BDCA8(objeto): dibujo del personaje ----
           // Prepara el estado GX (registros BP y pila) y llama al objeto para dibujar.
@@ -1292,7 +1292,7 @@ jobs:
 
               Memory::Write32(r13 - 0x3A4Cu, 0u);
           }
-          PPC_NATIVE_OVERRIDE_VOID(801BDCA8, POW_801BDCA8, (CpuContext* ctx), (ctx));
+          // v9: 801BDCA8 vuelve al codigo traducido (dibujo del personaje).
           CPP
 
       - name: Activar las piezas nativas (direcciones de Punch-Out)
@@ -1497,7 +1497,7 @@ jobs:
                                 Os.setenv("XDG_DATA_HOME", base.getAbsolutePath(), true);
                                 // Medidor por etapas del port: imprime [threads] y [texcache] cada 2 s.
                                 Os.setenv("REPUNCHED_PROFILE", "1", true);
-                                System.out.println("[apk] 41-dic nativo-v8");
+                                System.out.println("[apk] 42-dic nativo-v9");
                                 copiar("datos", new File(base, "motor"));
                                 aplicarConfig(base);
                                 // Deja en el registro (que se borra en cada partida) el estado real de las
